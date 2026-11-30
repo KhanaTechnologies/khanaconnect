@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run gen:check && tsc --noEmit && vite build",
     "preview": "vite preview",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "dev:api": "node scripts/local-api.cjs"
   },
   "dependencies": {
     "react": "18.3.1",

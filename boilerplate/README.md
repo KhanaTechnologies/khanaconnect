@@ -26,7 +26,8 @@ The boilerplate is a thin layer over the API's public storefront endpoints, and 
    - `return_url` = `https://<site>/checkout/success`, `cancel_url` = `https://<site>/checkout/cancel` (used for both orders and booking deposits)
    - delivery options (type + price): if there are none, only "collection" is offered
    - for bookings: services, opening hours, staff
-5. `npm install`, `npm run dev`, then `npm run build` and deploy `dist/` (any static host; route all paths to `index.html`).
+5. **Allow the site's domain in the API**: add `https://<site>` and `https://www.<site>` to `ALLOWED_ORIGINS` in the API's `app.js` and deploy the API. Browsers block every API call from a domain that isn't on that list.
+6. `npm install`, `npm run dev`, then `npm run build` and deploy `dist/` (any static host; route all paths to `index.html`).
 
 ## Develop
 
@@ -36,11 +37,21 @@ npm run dev:mock          # mock API on :4010 (contract-checked, simulated PayFa
 npm run dev               # site on http://localhost:5180
 ```
 
-Against a real API instead, set `VITE_API_BASE_URL=http://localhost:3000/api/v1` and a real storefront token. Run the API with `PAYFAST_SANDBOX=true`. Never use production data for testing.
+Against the real API, with no production data:
+
+```bash
+npm run dev:api           # real ../app.js on :3000, throwaway in-memory MongoDB, seeded demo client
+                          # prints the demo storefront token; the API's .env is not loaded; PayFast sandbox
+VITE_API_BASE_URL=http://localhost:3000/api/v1 VITE_STOREFRONT_TOKEN=<token> npm run dev -- --port 3001
+E2E_API=http://localhost:3000/api/v1 E2E_TOKEN=<token> npm run e2e
+```
+
+`dev:api` needs the API repo's own `npm install` done. Use port 3001 for the site: the API's CORS allow-list includes `http://localhost:3001`, not `:5180`. Never test against production data.
 
 | Script | What it does |
 |---|---|
 | `npm run dev` / `dev:mock` | Vite dev server / mock API |
+| `npm run dev:api` | Real API on an in-memory MongoDB with a seeded demo client (see above) |
 | `npm run gen:api` | Regenerate the typed client from `../config/openapi.js` |
 | `npm run gen:check` | Fail if the generated client is out of date (runs before `build`) |
 | `npm run typecheck` | TypeScript only |
