@@ -159,7 +159,26 @@ const DEFAULT_RULES = [
   },
   {
     id: 'greeting',
-    keywords: ['hi', 'hello', 'hey', 'good morning', 'good afternoon', 'good evening', 'interested'],
+    keywords: [
+      'hi',
+      'hello',
+      'hey',
+      'good morning',
+      'good afternoon',
+      'good evening',
+      'interested',
+      // South African greetings
+      'morning',
+      'howzit',
+      'hallo',
+      'hola',
+      'heita',
+      'sawubona',
+      'sanibonani',
+      'molo',
+      'dumela',
+      'dumelang',
+    ],
     shortOnly: true,
     maxLength: 40,
     reply:
