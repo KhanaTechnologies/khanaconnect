@@ -301,10 +301,10 @@ function registerJobHandlers(agenda) {
     async (job) => {
       const data = job.attrs.data || {};
       const attempt = data._attempt || 1;
+      const maxAttempts = 2;
       try {
-        return await processScheduledSocialPost(data);
+        return await processScheduledSocialPost(data, { isLastAttempt: attempt >= maxAttempts });
       } catch (err) {
-        const maxAttempts = 2;
         if (attempt < maxAttempts) {
           await scheduleRetry(agenda, JOB_NAMES.SOCIAL_POST, data, attempt, {
             maxAttempts,
