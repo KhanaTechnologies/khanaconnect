@@ -18,6 +18,7 @@
  * (tests/boilerplateApiContract.test.js checks the boilerplate against them).
  */
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const Product = require('../models/product');
 const { Category } = require('../models/category');
 const Customer = require('../models/customer');
@@ -39,6 +40,16 @@ const {
 } = require('../helpers/storefrontCatalog');
 
 const router = express.Router();
+
+// Guest checkout reserves stock, so cap order creation per IP: stops one visitor from
+// draining a store's stock (or flooding the owner with alerts) with fake unpaid orders.
+const orderCreateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.STOREFRONT_ORDER_LIMIT_PER_15MIN) || 20,
+  message: { error: 'Too many orders from this connection. Please try again in a few minutes.', code: 'RATE_LIMITED' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
 function sendError(res, err) {
   if (err && err.expose) {
@@ -85,7 +96,7 @@ router.get('/products/:idOrSlug', storefrontAuth, wrapRoute(async (req, res) => 
   res.json({ product: storefrontProduct(product) });
 }));
 
-router.post('/orders', storefrontAuth, wrapRoute(async (req, res) => {
+router.post('/orders', orderCreateLimiter, storefrontAuth, wrapRoute(async (req, res) => {
   try {
     const { order } = await createStorefrontOrder({
       clientId: req.clientId,

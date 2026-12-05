@@ -6,6 +6,7 @@ import { Price } from '../components/ProductCard';
 import { ErrorBox, Loading } from '../components/Status';
 import { money } from '../format';
 import { useAsync } from '../useAsync';
+import { sanitizeHtml } from '../sanitizeHtml';
 
 export default function Product() {
   const { idOrSlug = '' } = useParams();
@@ -96,8 +97,8 @@ export default function Product() {
             Added. <Link to="/cart">View cart →</Link>
           </p>
         )}
-        {/* richDescription is written by the business owner in the dashboard editor. */}
-        {p.richDescription && <div className="rich" dangerouslySetInnerHTML={{ __html: p.richDescription }} />}
+        {/* richDescription is written in the dashboard editor; only formatting tags survive (src/sanitizeHtml.ts). */}
+        {p.richDescription && <div className="rich" dangerouslySetInnerHTML={{ __html: sanitizeHtml(p.richDescription) }} />}
       </div>
     </div>
   );
