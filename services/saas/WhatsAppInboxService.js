@@ -1340,7 +1340,9 @@ class WhatsAppInboxService {
 
     if (imageUrl) {
       try {
-        const imgRes = await axios.get(imageUrl, {
+        // The store saved this URL: only fetch public hosts (blocks SSRF to internal addresses).
+        const { safeAxiosGet } = require('../../helpers/safeOutboundUrl');
+        const imgRes = await safeAxiosGet(axios, imageUrl, {
           responseType: 'arraybuffer',
           timeout: 20000,
           maxContentLength: 8 * 1024 * 1024,

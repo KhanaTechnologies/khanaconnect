@@ -98,6 +98,13 @@ function checkDashboardPermission(requiredPermission = 'view') {
 
       const { client, permissions: sessionPermissions, platformAdmin } = session;
 
+      // Tenant isolation: a /:clientId route only serves the caller's own business
+      // (platform admins may look at any client).
+      const targetClientId = req.params && req.params.clientId != null ? String(req.params.clientId) : '';
+      if (!platformAdmin && targetClientId && targetClientId !== String(client.clientID)) {
+        return res.status(403).json({ error: 'You can only access your own organization' });
+      }
+
       if (platformAdmin) {
         req.user = decoded;
         req.clientPermissions = {
@@ -1589,7 +1596,9 @@ router.get('/:clientId', wrapRoute(async (req, res) => {
     if (!caller) {
       return res.status(401).json({ error: 'Invalid or expired token' });
     }
-    const isAdmin = caller.role === 'admin';
+    // Real platform-admin session only: storefront / shopper tokens of the admin client
+    // share its clientID and must not read other businesses' records.
+    const isAdmin = !!(await resolvePlatformAdmin(decoded));
     if (!isAdmin && decoded.clientID !== req.params.clientId) {
       return res.status(403).json({ error: 'You can only access your own organization' });
     }
@@ -2339,7 +2348,7 @@ router.put('/:clientId/ad-integrations/pinterest', authenticateToken, requireSel
 }));
 
 // Update tracking settings
-router.put('/:clientId/tracking-settings', authenticateToken, wrapRoute(async (req, res) => {
+router.put('/:clientId/tracking-settings', authenticateToken, requireSelfOrAdmin('clientId'), wrapRoute(async (req, res) => {
   const { 
     batchSize,
     retryAttempts,
@@ -2594,7 +2603,7 @@ router.post('/:clientId/ad-integrations/bulk-update', authenticateToken, require
 }));
 
 // Get event delivery logs for a client
-router.get('/:clientId/event-logs', authenticateToken, wrapRoute(async (req, res) => {
+router.get('/:clientId/event-logs', authenticateToken, requireSelfOrAdmin('clientId'), wrapRoute(async (req, res) => {
   const { 
     limit = 100, 
     page = 1,
@@ -2604,17 +2613,19 @@ router.get('/:clientId/event-logs', authenticateToken, wrapRoute(async (req, res
     endDate 
   } = req.query;
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
+  const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
+  const safePage = Math.max(parseInt(page, 10) || 1, 1);
+  const skip = (safePage - 1) * safeLimit;
   
   // Build query
   const query = { clientID: req.params.clientId };
   
   if (status) {
-    query.deliveryStatus = status;
+    query.deliveryStatus = String(status);
   }
   
   if (eventType) {
-    query.eventType = eventType;
+    query.eventType = String(eventType);
   }
   
   if (startDate || endDate) {
@@ -2627,7 +2638,7 @@ router.get('/:clientId/event-logs', authenticateToken, wrapRoute(async (req, res
     TrackingEvent.find(query)
       .sort({ timestamp: -1 })
       .skip(skip)
-      .limit(parseInt(limit))
+      .limit(safeLimit)
       .select('eventType timestamp deliveryStatus deliveryErrors metadata processedAt'),
     TrackingEvent.countDocuments(query)
   ]);
@@ -2636,10 +2647,10 @@ router.get('/:clientId/event-logs', authenticateToken, wrapRoute(async (req, res
     success: true,
     events,
     pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page: safePage,
+      limit: safeLimit,
       total,
-      pages: Math.ceil(total / parseInt(limit))
+      pages: Math.ceil(total / safeLimit)
     }
   });
 }));
@@ -2647,11 +2658,8 @@ router.get('/:clientId/event-logs', authenticateToken, wrapRoute(async (req, res
 // Reset tracking stats for a client
 router.post('/:clientId/reset-stats', authenticateToken, wrapRoute(async (req, res) => {
   // Check if user is admin
-  const token = req.headers.authorization?.split(' ')[1];
-  const { decoded } = verifyJwtWithAnySecret(jwt, token);
-  const adminClient = await Client.findOne({ clientID: decoded.clientID });
-  
-  if (adminClient.role !== 'admin') {
+  // Platform owner session only (a storefront token of the admin client must not pass).
+  if (!req.teamSession || !req.teamSession.platformAdmin) {
     return res.status(403).json({ error: 'Only admins can reset stats' });
   }
 

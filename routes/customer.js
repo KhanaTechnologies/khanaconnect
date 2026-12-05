@@ -33,6 +33,25 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Password-reset / verification emails: per-IP cap so the endpoints can't be used to
+// spam inboxes or probe which emails have accounts.
+const emailActionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: { error: 'Too many requests, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Same reply whether or not the email has an account (no account enumeration).
+const RESET_SENT_MESSAGE = 'If an account exists for that email address, a password reset link has been sent.';
+const VERIFY_SENT_MESSAGE = 'If that email address has an unverified account, a verification link has been sent.';
+
+/** Reset tokens are stored hashed, so a database leak does not hand out working reset links. */
+function hashResetToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
 // Enhanced token validation middleware
 const validateTokenAndExtractClientID = (req, res, next) => {
   try {
@@ -1342,7 +1361,7 @@ router.post('/verify/:token', async (req, res) => {
 });
 
 // RESEND VERIFICATION EMAIL
-router.post('/resend-verification', validatePaidStorefrontToken, async (req, res) => {
+router.post('/resend-verification', emailActionLimiter, validatePaidStorefrontToken, async (req, res) => {
   try {
     const { emailAddress } = req.body;
     
@@ -1364,12 +1383,8 @@ router.post('/resend-verification', validatePaidStorefrontToken, async (req, res
       }
     }
     
-    if (!customer) {
-      return res.status(404).json({ error: 'Customer not found' });
-    }
-
-    if (customer.isVerified) {
-      return res.status(400).json({ error: 'Email is already verified' });
+    if (!customer || customer.isVerified) {
+      return res.json({ success: true, message: VERIFY_SENT_MESSAGE });
     }
 
     const client = await Client.findOne({ clientID: req.clientID });
@@ -1405,7 +1420,7 @@ router.post('/resend-verification', validatePaidStorefrontToken, async (req, res
 
     res.json({ 
       success: true,
-      message: 'Verification email sent successfully' 
+      message: VERIFY_SENT_MESSAGE 
     });
   } catch (error) {
     console.error('Error resending verification:', error);
@@ -1414,7 +1429,7 @@ router.post('/resend-verification', validatePaidStorefrontToken, async (req, res
 });
 
 // RESET PASSWORD REQUEST
-router.post('/reset-password', validatePaidStorefrontToken, async (req, res) => {
+router.post('/reset-password', emailActionLimiter, validatePaidStorefrontToken, async (req, res) => {
   try {
     const { emailAddress } = req.body;
     
@@ -1437,7 +1452,7 @@ router.post('/reset-password', validatePaidStorefrontToken, async (req, res) => 
     }
     
     if (!customer) {
-      return res.status(404).json({ error: 'Customer not found with this email address' });
+      return res.json({ success: true, message: RESET_SENT_MESSAGE });
     }
 
     const client = await Client.findOne({ clientID: req.clientID });
@@ -1446,7 +1461,7 @@ router.post('/reset-password', validatePaidStorefrontToken, async (req, res) => 
     }
 
     const token = crypto.randomBytes(32).toString('hex');
-    customer.resetPasswordToken = token;
+    customer.resetPasswordToken = hashResetToken(token); // the email carries the raw token
     customer.resetPasswordExpires = Date.now() + 3600000; // 1 hour
     await customer.save();
 
@@ -1472,7 +1487,7 @@ router.post('/reset-password', validatePaidStorefrontToken, async (req, res) => 
 
     res.json({ 
       success: true,
-      message: 'Password reset link sent to your email' 
+      message: RESET_SENT_MESSAGE 
     });
   } catch (err) {
     console.error('Error in reset password request:', err);
@@ -1481,16 +1496,21 @@ router.post('/reset-password', validatePaidStorefrontToken, async (req, res) => 
 });
 
 // RESET PASSWORD
-router.post('/reset-password/:token', async (req, res) => {
+router.post('/reset-password/:token', emailActionLimiter, async (req, res) => {
   try {
     const { password } = req.body;
     
-    if (!password || password.length < 6) {
+    if (typeof password !== 'string' || password.length < 6 || password.length > 200) {
       return res.status(400).json({ error: 'Password must be at least 6 characters long' });
     }
 
+    const rawToken = String(req.params.token || '');
+    if (!/^[a-f0-9]{64}$/i.test(rawToken)) {
+      return res.status(400).json({ error: 'Invalid or expired reset token' });
+    }
+
     const customer = await Customer.findOne({ 
-      resetPasswordToken: req.params.token, 
+      resetPasswordToken: hashResetToken(rawToken), 
       resetPasswordExpires: { $gt: Date.now() } 
     });
     

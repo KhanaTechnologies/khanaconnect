@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { newRawToken, hashToken, tokenLookupValues } = require('./tokenHash');
 const bcrypt = require('bcryptjs');
 const Client = require('../models/client');
 const TeamMember = require('../models/teamMember');
@@ -87,7 +88,7 @@ async function issueTeamInvite({
     ? normalizePermissions(permissions)
     : resolveNewMemberPermissions({ presetId, copyFromMember, client });
 
-  const token = crypto.randomBytes(32).toString('hex');
+  const token = newRawToken();
   const inviteUrl = `${getDashboardBaseUrl()}/accept-invite/${token}`;
 
   const member = await TeamMember.create({
@@ -100,7 +101,7 @@ async function issueTeamInvite({
     permissions: memberPermissions,
     status: 'invited',
     invitedBy: invitedBy || null,
-    inviteToken: token,
+    inviteToken: hashToken(token),
     inviteExpires: new Date(Date.now() + INVITE_TTL_MS),
   });
 
@@ -130,8 +131,8 @@ async function resendTeamInvite({ clientID, memberId }) {
     throw httpError(400, 'Only invited members can receive a new invite email');
   }
 
-  const token = crypto.randomBytes(32).toString('hex');
-  member.inviteToken = token;
+  const token = newRawToken();
+  member.inviteToken = hashToken(token);
   member.inviteExpires = new Date(Date.now() + INVITE_TTL_MS);
   await member.save();
 
@@ -149,9 +150,11 @@ async function resendTeamInvite({ clientID, memberId }) {
 
 async function getTeamInvitePreview({ token }) {
   if (!token) throw httpError(400, 'Invite token is required');
+  const lookup = tokenLookupValues(token);
+  if (!lookup) throw httpError(400, 'Invalid or expired invite link');
 
   const member = await TeamMember.findOne({
-    inviteToken: token,
+    inviteToken: { $in: lookup },
     inviteExpires: { $gt: new Date() },
     status: 'invited',
   });
@@ -178,9 +181,11 @@ async function completeTeamInvite({ token, password }) {
   if (!password || String(password).length < 6) {
     throw httpError(400, 'Password must be at least 6 characters');
   }
+  const lookup = tokenLookupValues(token);
+  if (!lookup) throw httpError(400, 'Invalid or expired invite link');
 
   const member = await TeamMember.findOne({
-    inviteToken: token,
+    inviteToken: { $in: lookup },
     inviteExpires: { $gt: new Date() },
     status: 'invited',
   }).select('+passwordHash +inviteToken');

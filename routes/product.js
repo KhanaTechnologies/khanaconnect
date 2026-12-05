@@ -33,7 +33,13 @@ const FILE_TYPE_MAP = {
 const storage = multer.memoryStorage();
 const upload = multer({ 
     storage,
-    limits: { fileSize: 5 * 1024 * 1024 } // 5MB limit
+    limits: { fileSize: 5 * 1024 * 1024, files: 5 }, // 5MB limit
+    // Images only: the stored name takes its extension from this map, so anything else
+    // would be saved as "<name>.undefined".
+    fileFilter: (_req, file, cb) => {
+        const ok = Object.prototype.hasOwnProperty.call(FILE_TYPE_MAP, file.mimetype);
+        cb(ok ? null : Object.assign(new Error('Only PNG or JPEG images are allowed'), { status: 400 }), ok);
+    },
 });
 
 const uploadProductImage = async (file, fileName, req) => {
