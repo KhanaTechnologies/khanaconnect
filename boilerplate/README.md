@@ -28,6 +28,10 @@ The boilerplate is a thin layer over the API's public storefront endpoints, and 
    - for bookings: services, opening hours, staff
 5. `npm install`, `npm run dev`, then `npm run build` and deploy `dist/` (any static host; route all paths to `index.html`).
 
+## Security
+
+Go through [SECURITY-CHECKLIST.md](SECURITY-CHECKLIST.md) before every go-live (cPanel, SSL, headers, PayFast URLs, backups). `public/.htaccess` ships a strict CSP: if you add a third-party script or API host, add only that exact host to it.
+
 ## Develop
 
 ```bash
