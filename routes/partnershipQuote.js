@@ -3,6 +3,7 @@ const rateLimit = require('express-rate-limit');
 const jwt = require('jsonwebtoken');
 const PartnershipQuote = require('../models/PartnershipQuote');
 const Client = require('../models/client');
+const { resolvePlatformAdmin } = require('../middleware/requireAdmin');
 const { wrapRoute } = require('../helpers/failureEmail');
 const { verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { mergePartnershipPricing } = require('../helpers/partnershipPricingDefaults');
@@ -78,8 +79,10 @@ async function authenticateAdmin(req, res, next) {
     if (!decoded?.clientID) {
       return res.status(403).json({ success: false, error: 'Client token required' });
     }
-    const client = await Client.findOne({ clientID: decoded.clientID }).select('clientID role Client');
-    if (!client || client.role !== 'admin') {
+    // Platform-admin dashboard session only: storefront / shopper tokens of the admin
+    // client share its clientID, so Client.role alone is not enough.
+    const client = await resolvePlatformAdmin(decoded);
+    if (!client) {
       return res.status(403).json({ success: false, error: 'Admin access required' });
     }
     req.adminClient = client;

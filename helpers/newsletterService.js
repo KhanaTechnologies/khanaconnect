@@ -42,7 +42,14 @@ function hmacHex(secret, payload) {
 }
 
 function newsletterSecret() {
-  return process.env.secret || process.env.NEWSLETTER_HMAC_SECRET || 'change-me';
+  // NEWSLETTER_HMAC_SECRET wins once set (the legacy `secret` value was exposed in repo history);
+  // `secret` stays as a fallback so links in emails already sent keep working until then.
+  // Never a hardcoded default: that would let anyone forge open / unsubscribe links.
+  return (
+    process.env.NEWSLETTER_HMAC_SECRET ||
+    process.env.secret ||
+    require('./jwtSecret').getJwtSecret()
+  );
 }
 
 class NewsletterService {

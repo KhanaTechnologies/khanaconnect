@@ -1,11 +1,14 @@
 const jwt = require('jsonwebtoken');
-const Client = require('../models/client');
 const { verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { resolveSessionFromToken } = require('../helpers/teamAuth');
+const { resolvePlatformAdmin } = require('./requireAdmin');
 
 /**
  * Requires a valid Bearer JWT for the same clientID as :clientId (or :id),
- * or a platform admin. Attaches req.user and optionally req.teamSession.
+ * or a platform-admin session. Attaches req.user and req.teamSession.
+ *
+ * "Platform admin" means a real Khana admin dashboard session (resolvePlatformAdmin), not
+ * any token of the admin client: its storefront / shopper tokens share its clientID.
  */
 function requireSelfOrAdmin(paramName = 'clientId') {
   return async function requireSelfOrAdminMiddleware(req, res, next) {
@@ -26,15 +29,18 @@ function requireSelfOrAdmin(paramName = 'clientId') {
         return res.status(400).json({ success: false, error: 'Client ID required' });
       }
 
-      const client = await Client.findOne({ clientID: decoded.clientID }).select(
-        'clientID companyName role'
-      );
-      if (!client) {
+      let session = null;
+      try {
+        session = await resolveSessionFromToken(decoded);
+      } catch (_err) {
+        session = null;
+      }
+      if (!session) {
         return res.status(401).json({ success: false, error: 'Invalid or expired session' });
       }
 
-      const isAdmin = client.role === 'admin';
-      if (!isAdmin && decoded.clientID !== targetClientId) {
+      const isAdmin = !!(await resolvePlatformAdmin(decoded));
+      if (!isAdmin && String(decoded.clientID) !== targetClientId) {
         return res.status(403).json({
           success: false,
           error: 'You can only access your own organization',
@@ -44,17 +50,10 @@ function requireSelfOrAdmin(paramName = 'clientId') {
       req.user = decoded;
       req.clientID = decoded.clientID;
       req.isPlatformAdmin = isAdmin;
+      req.teamSession = session;
 
-      try {
-        req.teamSession = await resolveSessionFromToken(decoded);
-      } catch (_err) {
-        req.teamSession = null;
-      }
-
-      const session = req.teamSession;
-      const isTeamMember = !!(session && session.member);
-      const isPlatformOwner = !!(session && session.platformAdmin);
-      if (!isTeamMember && !isPlatformOwner) {
+      const isTeamMember = !!session.member;
+      if (!isTeamMember && !isAdmin) {
         return res.status(403).json({
           success: false,
           error: 'Team member sign-in required',
