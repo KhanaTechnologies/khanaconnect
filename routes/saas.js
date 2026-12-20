@@ -2071,8 +2071,22 @@ router.post('/meta/campaigns/whatsapp', requireRoles('owner', 'manager'), wrapRo
     status: body.status,
     imageHash: body.image_hash,
     imageUrl: body.image_url,
+    whatsappStatus: body.whatsapp_status === true || String(body.whatsapp_status) === 'true',
+    userAgeUnknown: body.user_age_unknown,
+    dryRun: body.dry_run === true || String(body.dry_run) === 'true',
   });
-  res.status(201).json({ ok: true, data });
+  res.status(data?.dryRun ? 200 : 201).json({ ok: true, data });
+}));
+
+/** Can this ad account run ads in WhatsApp Status yet? Read-only check, cached for 6 hours. */
+router.get('/meta/whatsapp-status', requireRoles('owner', 'manager', 'operator', 'viewer'), wrapRoute(async (req, res) => {
+  try {
+    const data = await MetaAdsAdvancedService.getWhatsAppStatusAvailability(req.tenant.clientId);
+    res.json({ ok: true, data });
+  } catch (err) {
+    const statusCode = Number(err?.status) >= 400 ? Number(err.status) : 400;
+    res.status(statusCode).json({ ok: false, message: err.message || 'WhatsApp Status check failed' });
+  }
 }));
 
 router.post('/meta/campaigns/lead', requireRoles('owner', 'manager'), wrapRoute(async (req, res) => {

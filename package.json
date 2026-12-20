@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node app.js",
     "dev": "nodemon app.js",
-    "test:adtips": "node tests/adTipsRules.test.js"
+    "test:adtips": "node tests/adTipsRules.test.js",
+    "test:whatsapp-status": "node tests/whatsappStatusAds.test.js"
   },
   "author": "Khana Technologies",
   "license": "ISC",

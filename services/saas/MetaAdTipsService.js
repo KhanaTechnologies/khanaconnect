@@ -5,11 +5,12 @@
 const Client = require('../../models/client');
 const MetaAdsService = require('./MetaAdsService');
 const { buildAdTips } = require('./adTipsRules');
-const { mapAdSet, buildSnapshot } = require('./adTipsSnapshot');
+const { mapAdSet, mapPlacementRow, buildSnapshot } = require('./adTipsSnapshot');
+const { withMinGraphVersion } = require('../../helpers/metaWhatsAppStatus');
 const THRESHOLDS = require('../../config/adTipsThresholds');
 const { metaCampaignCapStatus } = require('../../helpers/clientPlan');
 
-const META_GRAPH_BASE = process.env.META_GRAPH_BASE || 'https://graph.facebook.com/v25.0';
+const META_GRAPH_BASE = process.env.META_GRAPH_BASE || 'https://graph.facebook.com/v26.0';
 
 function formatGraphError(err) {
   const fb = err?.response?.data?.error;
@@ -22,7 +23,7 @@ async function fetchAdSets(adAccountId, token) {
   const res = await axios.get(`${META_GRAPH_BASE}/act_${adAccountId}/adsets`, {
     params: {
       access_token: token,
-      fields: 'id,name,campaign_id,effective_status,daily_budget,lifetime_budget,learning_stage_info,created_time',
+      fields: 'id,name,campaign_id,effective_status,daily_budget,lifetime_budget,learning_stage_info,created_time,targeting{whatsapp_positions,user_age_unknown,publisher_platforms}',
       limit: 100,
       effective_status: JSON.stringify(['ACTIVE', 'PAUSED', 'CAMPAIGN_PAUSED', 'IN_PROCESS', 'WITH_ISSUES']),
     },
@@ -30,6 +31,28 @@ async function fetchAdSets(adAccountId, token) {
   });
   const rows = Array.isArray(res.data?.data) ? res.data.data : [];
   return rows.map(mapAdSet);
+}
+
+/**
+ * Spend and results per placement (publisher_platform + platform_position). Read-only GET on v26+,
+ * where WhatsApp Status shows up as whatsapp / status.
+ */
+async function fetchPlacements(adAccountId, token, { days, month, preset }) {
+  const axios = require('axios');
+  const window = MetaAdsService.resolveInsightsWindow({ days, month, preset });
+  const res = await axios.get(`${withMinGraphVersion(META_GRAPH_BASE)}/act_${adAccountId}/insights`, {
+    params: {
+      access_token: token,
+      level: 'account',
+      fields: 'spend,impressions,clicks,reach,actions',
+      breakdowns: 'publisher_platform,platform_position',
+      limit: 100,
+      ...MetaAdsService.insightsGraphDateParams(window),
+    },
+    timeout: 20000,
+  });
+  const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+  return rows.map(mapPlacementRow);
 }
 
 async function getAdTipsForClient(clientId, { days = 30, month = '', preset = '' } = {}) {
@@ -59,15 +82,25 @@ async function getAdTipsForClient(clientId, { days = 30, month = '', preset = ''
   const warnings = [...(insights.warnings || [])];
 
   let adsets = [];
+  let placements = [];
+  let token = '';
   try {
     // Lean reads skip the decrypt getter, so load the token through the normal loader.
     const full = await MetaAdsService.loadClientWithMeta(clientId, { refreshToken: false });
-    adsets = await fetchAdSets(insights.adAccountId, String(full.metaAds.accessToken));
+    token = String(full.metaAds.accessToken);
+    adsets = await fetchAdSets(insights.adAccountId, token);
   } catch (err) {
     warnings.push(`Ad sets could not be read (budget and learning tips skipped): ${formatGraphError(err)}`);
   }
+  if (token) {
+    try {
+      placements = await fetchPlacements(insights.adAccountId, token, { days, month, preset });
+    } catch (err) {
+      warnings.push(`Placement numbers could not be read (WhatsApp Status tips skipped): ${formatGraphError(err)}`);
+    }
+  }
 
-  const snapshot = buildSnapshot({ insights, adsets, client });
+  const snapshot = buildSnapshot({ insights, adsets, client, placements });
   const { tips, summary, moneyRulesSkipped } = buildAdTips(snapshot);
   if (moneyRulesSkipped) {
     warnings.push(
@@ -89,6 +122,7 @@ async function getAdTipsForClient(clientId, { days = 30, month = '', preset = ''
     campaigns: insights.campaigns,
     daily: insights.daily,
     adsets,
+    placements,
     tips,
     summary,
     warnings,

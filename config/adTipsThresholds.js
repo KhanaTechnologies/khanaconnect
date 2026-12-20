@@ -41,4 +41,18 @@ module.exports = {
 
   /** CTR trend: compare the first and second half of the period. */
   trend: { ctrDropPct: 25, minDays: 6 },
+
+  /**
+   * Ads in WhatsApp Status (placement whatsapp:status, always paired with Instagram Stories).
+   * Compared with Instagram Stories once both placements have minImpressions.
+   */
+  whatsappStatus: {
+    minImpressions: 1000,
+    /** Status costs this much more per result (or has this much lower CTR) than IG Stories. */
+    worsePct: 40,
+    /** Status is this much cheaper per result (or has this much higher CTR) than IG Stories. */
+    betterPct: 25,
+    /** Click-to-WhatsApp spend in the period before suggesting Status to an account not using it. */
+    minChatSpendToSuggest: 300,
+  },
 };
