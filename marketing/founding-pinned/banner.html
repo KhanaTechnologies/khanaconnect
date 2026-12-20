@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Founding partner pinned tiles</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  /* Three Instagram tiles, 1080x1440 each (3:4, the profile grid shape), drawn as one 3240x1440 strip.
+     Each tile also has to make sense on its own in the feed. Keep text 80px clear of every tile edge. */
+  :root { --bg: #edf1f8; --navy: #1b2559; --ink: #1f2430; --muted: #6b7280; --line: #e3e7ee; --border: #c9ced8; --wa: #3fae5a; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 3240px; height: 1440px; overflow: hidden; background: var(--bg); }
+  body { font-family: 'Inter', 'Segoe UI', sans-serif; color: var(--ink); position: relative; }
+  .strip { display: flex; width: 3240px; height: 1440px; position: relative; z-index: 1; }
+  .tile { width: 1080px; height: 1440px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 300px 90px 120px; text-align: center; }
+  /* one soft navy arc running through all three tiles ties the set together on the grid */
+  .arc { position: absolute; left: -200px; top: 1180px; width: 3640px; height: 900px; border-radius: 50%; border-top: 6px solid rgba(27,37,89,.12); z-index: 0; }
+  .mark { width: 130px; margin-bottom: 60px; }
+  h1 { font-weight: 800; font-size: 150px; line-height: 1.0; letter-spacing: -3.5px; color: var(--navy); }
+  .sub { margin-top: 50px; font-size: 44px; line-height: 1.4; color: var(--muted); }
+  .card { background: #fff; border: 2px solid var(--border); border-radius: 36px; box-shadow: 0 28px 56px rgba(27,37,89,.10); width: 900px; padding: 34px 50px; text-align: left; font-size: 46px; }
+  .card .title { font-size: 34px; font-weight: 500; color: var(--muted); padding-bottom: 22px; border-bottom: 2px solid var(--line); }
+  .row { display: flex; align-items: center; gap: 32px; padding: 44px 0; line-height: 1.3; }
+  .row + .row { border-top: 2px solid var(--line); }
+  .row svg { width: 56px; height: 56px; flex: none; stroke: var(--ink); fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .row .note { display: block; font-size: 34px; color: var(--muted); margin-top: 6px; }
+  .row.wa svg { stroke: var(--wa); }
+  .big { font-weight: 700; color: var(--navy); }
+  .label { font-size: 38px; font-weight: 600; letter-spacing: 3px; text-transform: uppercase; color: var(--navy); margin-bottom: 40px; }
+  .tag { margin-top: 70px; font-size: 36px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="arc"></div>
+  <div class="strip">
+    <!-- Tile 1 (left) -->
+    <section class="tile">
+      <img class="mark" src="mark.png" alt="">
+      <h1>Five founding partner spots.</h1>
+      <p class="sub">For the first five businesses<br>we build for.</p>
+    </section>
+
+    <!-- Tile 2 (middle) -->
+    <section class="tile">
+      <p class="label">What you get</p>
+      <div class="card">
+        <div class="title">Founding partners</div>
+        <div class="row"><svg viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg><span>No setup fee</span></div>
+        <div class="row"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg><span>Your monthly fee locked for 12&nbsp;months</span></div>
+        <div class="row"><svg viewBox="0 0 24 24"><path d="M3 12.5 6.5 9l3 1 3-2.5 3 1.5L21 12.5M6.5 9 3 12.5l5.5 5.5c.8.8 2 .8 2.8 0l5.7-5.7M9.5 15l1.5 1.5M12 13l2 2"/></svg><span>In return: an honest review after 90&nbsp;days<span class="note">and permission to share your results</span></span></div>
+      </div>
+    </section>
+
+    <!-- Tile 3 (right) -->
+    <section class="tile">
+      <p class="label">Claim a spot</p>
+      <div class="card">
+        <div class="title">Send us a WhatsApp</div>
+        <div class="row wa"><svg viewBox="0 0 24 24"><path d="M20 11.5a8 8 0 0 1-11.8 7L4 20l1.4-4A8 8 0 1 1 20 11.5z"/></svg><span class="big">+27 76 635 6790</span></div>
+        <div class="row"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span>khanatechnologies.co.za</span></div>
+      </div>
+      <p class="tag">We build it, launch it, and stay.</p>
+    </section>
+  </div>
+</body>
+</html>
