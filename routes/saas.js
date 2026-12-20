@@ -2071,8 +2071,22 @@ router.post('/meta/campaigns/whatsapp', requireRoles('owner', 'manager'), wrapRo
     status: body.status,
     imageHash: body.image_hash,
     imageUrl: body.image_url,
+    whatsappStatus: body.whatsapp_status === true || String(body.whatsapp_status) === 'true',
+    userAgeUnknown: body.user_age_unknown,
+    dryRun: body.dry_run === true || String(body.dry_run) === 'true',
   });
-  res.status(201).json({ ok: true, data });
+  res.status(data?.dryRun ? 200 : 201).json({ ok: true, data });
+}));
+
+/** Can this ad account run ads in WhatsApp Status yet? Read-only check, cached for 6 hours. */
+router.get('/meta/whatsapp-status', requireRoles('owner', 'manager', 'operator', 'viewer'), wrapRoute(async (req, res) => {
+  try {
+    const data = await MetaAdsAdvancedService.getWhatsAppStatusAvailability(req.tenant.clientId);
+    res.json({ ok: true, data });
+  } catch (err) {
+    const statusCode = Number(err?.status) >= 400 ? Number(err.status) : 400;
+    res.status(statusCode).json({ ok: false, message: err.message || 'WhatsApp Status check failed' });
+  }
 }));
 
 router.post('/meta/campaigns/lead', requireRoles('owner', 'manager'), wrapRoute(async (req, res) => {
@@ -2382,6 +2396,31 @@ router.post('/admin/billing/topup', adminOnly, wrapRoute(async (req, res) => {
     metadata: { adminBy: req.tenant.userId || 'admin', channel: 'admin_topup' },
   });
   res.json({ ok: true, data: result });
+}));
+
+/**
+ * Admin-only ad tips (Khana managed ad service). Reads the client's Meta numbers with ads_read and
+ * turns them into rule-based suggestions (config/adTipsThresholds.js). Clients never see these.
+ */
+router.get('/admin/meta/ad-tips/clients', adminOnly, wrapRoute(async (_req, res) => {
+  const MetaAdTipsService = require('../services/saas/MetaAdTipsService');
+  const clients = await MetaAdTipsService.listClientsWithAds();
+  res.json({ ok: true, data: { clients } });
+}));
+
+router.get('/admin/meta/ad-tips/:clientId', adminOnly, wrapRoute(async (req, res) => {
+  const MetaAdTipsService = require('../services/saas/MetaAdTipsService');
+  try {
+    const data = await MetaAdTipsService.getAdTipsForClient(String(req.params.clientId || '').trim(), {
+      days: req.query.days,
+      month: req.query.month,
+      preset: req.query.preset,
+    });
+    res.json({ ok: true, data });
+  } catch (err) {
+    const statusCode = Number(err?.status) >= 400 ? Number(err.status) : 400;
+    res.status(statusCode).json({ ok: false, message: err.message || 'Ad tips failed' });
+  }
 }));
 
 router.get('/admin/pricing', adminOnly, wrapRoute(async (_req, res) => {

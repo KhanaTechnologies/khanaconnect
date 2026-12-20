@@ -317,7 +317,7 @@ router.post('/batch',
             if (client.metaAds.accessToken && typeof client.metaAds.accessToken === 'string' && client.metaAds.accessToken.includes(':')) {
               try {
                 const decrypted = decrypt(client.metaAds.accessToken);
-                console.log(`🔓 Decrypted accessToken: ${decrypted.substring(0, 5)}...`);
+                console.log('🔓 Decrypted accessToken (value not logged)');
                 client.metaAds.accessToken = decrypted;
               } catch (e) {
                 console.error(`❌ Failed to decrypt accessToken:`, e.message);

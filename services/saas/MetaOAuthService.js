@@ -3,7 +3,7 @@ const jwt = require('jsonwebtoken');
 const Client = require('../../models/client');
 const { getJwtSecret } = require('../../helpers/jwtSecret');
 
-const META_GRAPH_BASE = process.env.META_GRAPH_BASE || 'https://graph.facebook.com/v25.0';
+const META_GRAPH_BASE = process.env.META_GRAPH_BASE || 'https://graph.facebook.com/v26.0';
 const META_APP_ID = process.env.META_APP_ID || process.env.FACEBOOK_APP_ID || '';
 const META_APP_SECRET = process.env.META_APP_SECRET || process.env.FACEBOOK_APP_SECRET || '';
 
@@ -89,7 +89,7 @@ function buildAuthorizeUrl(clientId) {
     params.set('scope', OAUTH_SCOPES);
   }
   const dialogVersionMatch = String(META_GRAPH_BASE).match(/\/(v\d+\.\d+)\/?$/i);
-  const dialogVersion = dialogVersionMatch?.[1] || 'v25.0';
+  const dialogVersion = dialogVersionMatch?.[1] || 'v26.0';
   return `https://www.facebook.com/${dialogVersion}/dialog/oauth?${params.toString()}`;
 }
 

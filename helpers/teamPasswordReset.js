@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { newRawToken, hashToken, tokenLookupValues } = require('./tokenHash');
 const bcrypt = require('bcryptjs');
 const Client = require('../models/client');
 const TeamMember = require('../models/teamMember');
@@ -97,8 +98,8 @@ async function issueLegacyTeamPasswordReset({ clientID, email, options = {} }) {
     );
   }
 
-  const token = crypto.randomBytes(32).toString('hex');
-  client.teamLegacyResetToken = token;
+  const token = newRawToken();
+  client.teamLegacyResetToken = hashToken(token); // the email carries the raw token
   client.teamLegacyResetExpires = new Date(Date.now() + 60 * 60 * 1000);
   client.teamLegacyResetEmail = normalizedEmail;
   await client.save();
@@ -145,8 +146,8 @@ async function issueTeamPasswordReset({ clientID, memberId }) {
     throw httpError(403, 'This account has been disabled');
   }
 
-  const token = crypto.randomBytes(32).toString('hex');
-  member.resetPasswordToken = token;
+  const token = newRawToken();
+  member.resetPasswordToken = hashToken(token); // the email carries the raw token
   member.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000);
   await member.save();
 
@@ -253,9 +254,11 @@ async function completeTeamPasswordReset({ token, password }) {
   if (!password || String(password).length < 6) {
     throw httpError(400, 'Password must be at least 6 characters');
   }
+  const lookup = tokenLookupValues(token);
+  if (!lookup) throw httpError(400, 'Invalid or expired reset link');
 
   const member = await TeamMember.findOne({
-    resetPasswordToken: token,
+    resetPasswordToken: { $in: lookup },
     resetPasswordExpires: { $gt: new Date() },
   }).select('+passwordHash +resetPasswordToken +resetPasswordExpires');
 
@@ -275,7 +278,7 @@ async function completeTeamPasswordReset({ token, password }) {
   }
 
   const client = await Client.findOne({
-    teamLegacyResetToken: token,
+    teamLegacyResetToken: { $in: lookup },
     teamLegacyResetExpires: { $gt: new Date() },
   }).select('+teamLegacyResetToken +teamLegacyResetExpires +teamLegacyResetEmail +password');
 

@@ -58,17 +58,15 @@ function isHostedEmailBannerLogoUrl(src) {
 
 
 async function fetchRemoteLogoBuffer(src) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
-  try {
-    const res = await fetch(src, { signal: controller.signal, redirect: 'follow' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 5 * 1024 * 1024) throw new Error('Image too large');
-    return buf;
-  } finally {
-    clearTimeout(timeout);
-  }
+  // Tenant-written email HTML picks this URL: fetch it only from public hosts (no SSRF).
+  const axios = require('axios');
+  const { safeAxiosGet } = require('./safeOutboundUrl');
+  const res = await safeAxiosGet(axios, src, {
+    responseType: 'arraybuffer',
+    timeout: 15000,
+    maxContentLength: 5 * 1024 * 1024,
+  });
+  return Buffer.from(res.data);
 }
 
 /**

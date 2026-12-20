@@ -227,8 +227,14 @@ app.use((req, res, next) => {
 app.use(failureEmail.captureResponse);
 
 // Static Files — shared headers for public assets embedded on external storefronts
+// Uploads are user-supplied files on the API's own origin. The sandbox CSP stops an uploaded
+// SVG / HTML file from running script there if someone opens it directly (it does not affect
+// <img> embedding on storefronts or in emails).
+const UPLOAD_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'; sandbox";
+
 function setPublicUploadHeaders(res) {
   res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Content-Security-Policy', UPLOAD_CSP);
   res.set('Cache-Control', 'public, max-age=86400');
   res.set('Access-Control-Allow-Origin', '*');
   res.set('Cross-Origin-Resource-Policy', 'cross-origin');
