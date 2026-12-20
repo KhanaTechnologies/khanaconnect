@@ -24,7 +24,10 @@ const {
 
 const AGENCY_META_BUSINESS_ID = String(process.env.AGENCY_META_BUSINESS_ID || '').trim();
 
-const META_GRAPH_BASE = process.env.META_GRAPH_BASE || 'https://graph.facebook.com/v25.0';
+const META_GRAPH_BASE = process.env.META_GRAPH_BASE || 'https://graph.facebook.com/v26.0';
+const WaStatus = require('../../helpers/metaWhatsAppStatus');
+/** WhatsApp Status fields need Marketing API v26+, even if META_GRAPH_BASE pins an older version. */
+const STATUS_GRAPH_BASE = WaStatus.withMinGraphVersion(META_GRAPH_BASE);
 
 function formatGraphError(err) {
   const fb = err?.response?.data?.error;
@@ -306,16 +309,16 @@ async function resolveBusinessIdForCatalog(client, token) {
   return '';
 }
 
-async function graphGet(path, accessToken, params = {}) {
-  const { data } = await axios.get(`${META_GRAPH_BASE}${path}`, {
+async function graphGet(path, accessToken, params = {}, { base = META_GRAPH_BASE } = {}) {
+  const { data } = await axios.get(`${base}${path}`, {
     params: { access_token: accessToken, ...params },
     timeout: 30000,
   });
   return data;
 }
 
-async function graphPost(path, accessToken, params = {}) {
-  const { data } = await axios.post(`${META_GRAPH_BASE}${path}`, null, {
+async function graphPost(path, accessToken, params = {}, { base = META_GRAPH_BASE } = {}) {
+  const { data } = await axios.post(`${base}${path}`, null, {
     params: { access_token: accessToken, ...params },
     timeout: 45000,
   });
@@ -1157,6 +1160,9 @@ async function createClickToWhatsAppCampaign(
     status = 'PAUSED',
     imageHash,
     imageUrl,
+    whatsappStatus = false,
+    userAgeUnknown,
+    dryRun = false,
   } = {}
 ) {
   const client = await loadClientWithMeta(clientId);
@@ -1183,15 +1189,65 @@ async function createClickToWhatsAppCampaign(
   assertCampaignCap(client);
   await assertCampaignCredits(clientId);
   const campaignName = buildReadableCampaignName(client, 'WhatsApp', { name, caption: message });
-  const targeting = buildTargetingSpec({
-    country,
-    ...targetingInput,
-    countries: targetingInput.countries || [country],
-  });
+  const statusOn = WaStatus.wantsWhatsAppStatus({ ...targetingInput, whatsapp_status: whatsappStatus });
+  const targeting = buildTargetingSpec(
+    {
+      country,
+      ...targetingInput,
+      countries: targetingInput.countries || [country],
+      whatsapp_status: statusOn,
+      ...(userAgeUnknown != null ? { user_age_unknown: userAgeUnknown } : {}),
+    },
+    { allowWhatsAppStatus: statusOn }
+  );
+  const warnings = [...(targeting.__warnings || [])];
+  // Status calls go to v26+; everything else keeps the configured version.
+  const callOpts = statusOn ? { base: STATUS_GRAPH_BASE } : {};
+
+  if (statusOn) {
+    let image = null;
+    if (imageHash) image = await getAdImageSize(adAccountId, token, imageHash);
+    const check = WaStatus.validateStatusCampaign({
+      objective: 'OUTCOME_ENGAGEMENT',
+      optimizationGoal: 'CONVERSATIONS',
+      countries: targeting.geo_locations?.countries || [country],
+      format: 'single',
+      imageWidth: image?.width,
+      imageHeight: image?.height,
+    });
+    warnings.push(...check.warnings);
+    if (check.errors.length) throw httpError(check.errors.join(' '), 400);
+  }
 
   const link = `https://wa.me/${waDigits}${
     message ? `?text=${encodeURIComponent(String(message).slice(0, 500))}` : ''
   }`;
+
+  const identitySpec = statusOn
+    ? WaStatus.buildWhatsAppIdentitySpec({ identityId: pageId, phoneNumber: waDigits })
+    : null;
+
+  if (dryRun) {
+    return dryRunWhatsAppCampaign({
+      adAccountId,
+      token,
+      callOpts,
+      campaignName,
+      adStatus,
+      cents,
+      durationDays,
+      targeting,
+      pageId,
+      waDigits,
+      link,
+      message: String(message || '').trim() || `Chat with ${client.companyName || 'us'} on WhatsApp`,
+      imageHash,
+      imageUrl,
+      identitySpec,
+      statusOn,
+      warnings,
+    });
+  }
 
   let campaignId;
   let adSetId;
@@ -1205,7 +1261,7 @@ async function createClickToWhatsAppCampaign(
       status: adStatus,
       special_ad_categories: JSON.stringify([]),
       is_adset_budget_sharing_enabled: false,
-    });
+    }, callOpts);
     campaignId = campaign.id;
 
     const startTime = Math.floor(Date.now() / 1000);
@@ -1225,7 +1281,7 @@ async function createClickToWhatsAppCampaign(
       start_time: startTime,
       end_time: startTime + durationDays * 86400,
       status: adStatus,
-    });
+    }, callOpts);
     adSetId = adSet.id;
 
     const objectStorySpec = {
@@ -1250,7 +1306,8 @@ async function createClickToWhatsAppCampaign(
     const creative = await graphPost(`/act_${adAccountId}/adcreatives`, token, {
       name: campaignName,
       object_story_spec: JSON.stringify(objectStorySpec),
-    });
+      ...(identitySpec ? { wamo_whatsapp_identity_spec: JSON.stringify(identitySpec) } : {}),
+    }, callOpts);
     creativeId = creative.id;
 
     const ad = await graphPost(`/act_${adAccountId}/ads`, token, {
@@ -1258,9 +1315,17 @@ async function createClickToWhatsAppCampaign(
       adset_id: adSetId,
       creative: JSON.stringify({ creative_id: creativeId }),
       status: adStatus,
-    });
+    }, callOpts);
     adId = ad.id;
   } catch (err) {
+    if (statusOn) {
+      // Never fall back to a website campaign when Status was asked for: say why it failed.
+      await deleteMetaCampaignQuietly(campaignId, token);
+      const described = WaStatus.describeStatusError(err);
+      const e = httpError(described.message, 400);
+      if (described.unavailable) e.code = 'WHATSAPP_STATUS_UNAVAILABLE';
+      throw e;
+    }
     // Do not silently fall back to OUTCOME_TRAFFIC / wa.me — that path does not produce
     // ctwa_clid and breaks WhatsApp Conversions / App Review demos.
     // Opt-in only: META_WHATSAPP_TRAFFIC_FALLBACK=1
@@ -1325,7 +1390,7 @@ async function createClickToWhatsAppCampaign(
   }
 
   try {
-    return await pushLocalCampaign(clientId, {
+    const saved = await pushLocalCampaign(clientId, {
       name: campaignName,
       objective: 'WHATSAPP',
       budget: budgetNum,
@@ -1337,10 +1402,169 @@ async function createClickToWhatsAppCampaign(
       meta_creative_id: String(creativeId || ''),
       targeting,
     });
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      return { ...saved, whatsappStatus: statusOn, warnings };
+    }
+    return saved;
   } catch (err) {
     await deleteMetaCampaignQuietly(campaignId, token);
     throw err;
   }
+}
+
+/** Width and height of an uploaded ad image (read-only). Null when Meta doesn't say. */
+async function getAdImageSize(adAccountId, token, hash) {
+  try {
+    const data = await graphGet(`/act_${adAccountId}/adimages`, token, {
+      hashes: JSON.stringify([String(hash)]),
+      fields: 'hash,width,height,original_width,original_height',
+    });
+    const row = (data?.data || [])[0];
+    if (!row) return null;
+    return {
+      width: Number(row.original_width || row.width) || null,
+      height: Number(row.original_height || row.height) || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Dry run for a click-to-WhatsApp campaign: nothing is created and nothing is spent.
+ * Meta checks the campaign with execution_options=validate_only; the ad set, creative and ad
+ * payloads are returned for review (Meta can't validate them without a real campaign id).
+ */
+async function dryRunWhatsAppCampaign(o) {
+  const campaignPayload = {
+    name: o.campaignName,
+    objective: 'OUTCOME_ENGAGEMENT',
+    status: 'PAUSED',
+    special_ad_categories: [],
+    is_adset_budget_sharing_enabled: false,
+  };
+  const adSetPayload = {
+    name: o.campaignName,
+    daily_budget: o.cents,
+    billing_event: 'IMPRESSIONS',
+    optimization_goal: 'CONVERSATIONS',
+    bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+    targeting: o.targeting,
+    promoted_object: { page_id: o.pageId, whatsapp_phone_number: o.waDigits },
+    destination_type: 'WHATSAPP',
+    duration_days: o.durationDays,
+    status: o.adStatus,
+  };
+  const creativePayload = {
+    name: o.campaignName,
+    object_story_spec: {
+      page_id: o.pageId,
+      link_data: {
+        link: o.link,
+        message: o.message,
+        call_to_action: { type: 'WHATSAPP_MESSAGE', value: { link: o.link } },
+        ...(o.imageHash ? { image_hash: o.imageHash } : o.imageUrl ? { picture: o.imageUrl } : {}),
+      },
+    },
+    ...(o.identitySpec ? { wamo_whatsapp_identity_spec: o.identitySpec } : {}),
+  };
+
+  let metaValidation = { ok: true, message: 'Meta accepted the campaign settings (validate only, nothing created).' };
+  try {
+    await graphPost(
+      `/act_${o.adAccountId}/campaigns`,
+      o.token,
+      {
+        ...campaignPayload,
+        special_ad_categories: JSON.stringify([]),
+        execution_options: JSON.stringify(['validate_only']),
+      },
+      o.callOpts
+    );
+  } catch (err) {
+    metaValidation = { ok: false, message: formatGraphError(err) };
+  }
+
+  let statusAvailability = null;
+  if (o.statusOn) {
+    statusAvailability = await probeWhatsAppStatus(o.adAccountId, o.token, o.targeting);
+  }
+
+  return {
+    dryRun: true,
+    created: false,
+    whatsappStatus: o.statusOn,
+    metaValidation,
+    statusAvailability,
+    warnings: o.warnings,
+    payload: { campaign: campaignPayload, adSet: adSetPayload, creative: creativePayload },
+  };
+}
+
+const statusAvailabilityCache = new Map();
+const STATUS_CACHE_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Read-only probe: asks Meta for a delivery estimate with the WhatsApp Status placement.
+ * Accounts outside the rollout get an error naming the placement. Cached per ad account.
+ * Returns { available: true | false | null, message, checkedAt }.
+ */
+async function probeWhatsAppStatus(adAccountId, token, targetingSpec) {
+  const key = String(adAccountId);
+  const hit = statusAvailabilityCache.get(key);
+  if (hit && Date.now() - hit.at < STATUS_CACHE_MS) return hit.result;
+
+  const targeting = targetingSpec || {
+    geo_locations: { countries: ['ZA'] },
+    age_min: 18,
+    publisher_platforms: ['instagram', 'whatsapp'],
+    instagram_positions: ['story'],
+    whatsapp_positions: ['status'],
+    user_age_unknown: true,
+  };
+  let result;
+  try {
+    await graphGet(
+      `/act_${adAccountId}/delivery_estimate`,
+      token,
+      { optimization_goal: 'CONVERSATIONS', targeting_spec: JSON.stringify(targeting) },
+      { base: STATUS_GRAPH_BASE }
+    );
+    result = { available: true, message: 'WhatsApp Status is available on this ad account.' };
+  } catch (err) {
+    const described = WaStatus.describeStatusError(err);
+    result = described.unavailable
+      ? { available: false, message: described.message, metaMessage: described.metaMessage }
+      : {
+          available: null,
+          message: "Couldn't confirm WhatsApp Status for this ad account. You can still try; Khana will explain if Meta says no.",
+          metaMessage: described.metaMessage,
+        };
+  }
+  result.checkedAt = new Date().toISOString();
+  // Don't cache "unknown": a later check may get a clear answer.
+  if (result.available !== null) statusAvailabilityCache.set(key, { at: Date.now(), result });
+  return result;
+}
+
+/** GET /saas/meta/whatsapp-status: can this client's ad account run WhatsApp Status ads? */
+async function getWhatsAppStatusAvailability(clientId) {
+  const client = await loadClientWithMeta(clientId);
+  assertAdsPermissions(client);
+  const adAccountId = await assertNotSharedAdAccount(client);
+  if (!adAccountId) throw httpError('Select an ad account first', 400);
+  const result = await probeWhatsAppStatus(adAccountId, String(client.metaAds.accessToken));
+  return {
+    ...result,
+    adAccountId,
+    rules: {
+      pairedWith: 'Instagram Stories',
+      aspectRatio: '9:16',
+      formats: ['single image', 'single video', `carousel (up to ${WaStatus.CAROUSEL_MAX} cards)`],
+      notSupported: ['collection', 'flexible format', 'A/B tests', 'dynamic creative', 'Advantage+ creative'],
+      notInApi: ['promoted channels', 'channel subscriptions'],
+    },
+  };
 }
 
 async function uploadAdImage(clientId, { buffer, filename = 'creative.jpg' }) {
@@ -1891,6 +2115,7 @@ module.exports = {
   previewCustomAudienceFromCustomers,
   getInsightBreakdowns,
   createClickToWhatsAppCampaign,
+  getWhatsAppStatusAvailability,
   uploadAdImage,
   createLeadAd,
   ensureProductCatalog,

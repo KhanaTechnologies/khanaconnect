@@ -10,8 +10,9 @@
  *     currency: 'ZAR', label: 'Last 30 days',
  *     account: { spend, impressions, reach, clicks, ctr, cpm, frequency, results, resultLabel, costPerResult, conversionsTracked },
  *     campaigns: [{ campaignId, name, spend, impressions, reach, clicks, ctr, cpm, frequency, results }],
- *     adsets: [{ id, name, campaignId, status, dailyBudget, learningStatus, createdTime }],
+ *     adsets: [{ id, name, campaignId, status, dailyBudget, learningStatus, createdTime, whatsappStatus, userAgeUnknown }],
  *     daily: [{ date: 'YYYY-MM-DD', spend, impressions, clicks, results }],
+ *     placements: [{ key: 'whatsapp:status', platform, position, spend, impressions, clicks, ctr, results, costPerResult }],
  *     tracking: { pixelLinked },
  *     now: Date (optional, for tests)
  *   }
@@ -380,6 +381,9 @@ const RULES = [
   ruleBudgetFragmentation,
   ruleLearningPhase,
   ruleWeekdayWeekend,
+  ruleWhatsAppStatusVsStories,
+  ruleWhatsAppStatusNotTried,
+  ruleWhatsAppStatusAgeUnknownOff,
 ];
 
 function mergeThresholds(overrides) {
@@ -389,6 +393,127 @@ function mergeThresholds(overrides) {
     out[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...(DEFAULT_THRESHOLDS[k] || {}), ...v } : v;
   }
   return out;
+}
+
+// ------------------------------------------------------- WhatsApp Status
+
+function placement(snapshot, key) {
+  return (snapshot.placements || []).find((p) => p && p.key === key) || null;
+}
+
+/** Percent by which a is above b (positive) or below it (negative). */
+function pctDiff(a, b) {
+  return b ? ((a - b) / b) * 100 : 0;
+}
+
+/**
+ * WhatsApp Status vs Instagram Stories (Meta always runs them together). Compares cost per result
+ * when both have results, otherwise CTR. Flags a much worse Status, or a much better one worth leaning into.
+ */
+function ruleWhatsAppStatusVsStories(snapshot, t) {
+  const w = t.whatsappStatus;
+  const wa = placement(snapshot, 'whatsapp:status');
+  const ig = placement(snapshot, 'instagram:story');
+  if (!wa || !ig) return [];
+  if (num(wa.impressions) < w.minImpressions || num(ig.impressions) < w.minImpressions) return [];
+
+  const cur = snapshot.currency || t.currency;
+  const byCost = num(wa.results) > 0 && num(ig.results) > 0 && moneyRulesApply(snapshot, t);
+  const waCpr = byCost ? num(wa.spend) / num(wa.results) : 0;
+  const igCpr = byCost ? num(ig.spend) / num(ig.results) : 0;
+  // For cost, higher is worse; for CTR, lower is worse. "gap" is how much worse Status is, in percent.
+  const gap = byCost ? pctDiff(waCpr, igCpr) : -pctDiff(num(wa.ctr), num(ig.ctr));
+  const metrics = byCost
+    ? [
+        { label: 'Status cost per result', value: money(waCpr, cur) },
+        { label: 'IG Stories cost per result', value: money(igCpr, cur) },
+        { label: 'Status spend', value: money(wa.spend, cur) },
+      ]
+    : [
+        { label: 'Status CTR', value: pct(wa.ctr) },
+        { label: 'IG Stories CTR', value: pct(ig.ctr) },
+        { label: 'Status views', value: String(Math.round(num(wa.impressions))) },
+      ];
+
+  if (gap >= w.worsePct) {
+    return [
+      {
+        id: 'whatsapp_status_underperforming',
+        severity: 'warning',
+        title: byCost ? 'WhatsApp Status costs more per result than Instagram Stories' : 'WhatsApp Status gets fewer clicks than Instagram Stories',
+        why: byCost
+          ? `Each result costs ${Math.round(gap)}% more on Status than on Instagram Stories in ${snapshot.label || 'this period'}.`
+          : `Status gets a ${Math.round(gap)}% lower click rate than Instagram Stories in ${snapshot.label || 'this period'}.`,
+        action:
+          'Check the creative is a full-screen 9:16 image or video with the offer in the middle (WhatsApp covers the top and bottom). If it is still worse after a new creative, turn Status off in the ad set and keep Instagram Stories.',
+        scope: accountScope(),
+        metrics: [...metrics, { label: 'Gap', value: `${Math.round(gap)}%`, threshold: `≥ ${w.worsePct}%` }],
+      },
+    ];
+  }
+  if (-gap >= w.betterPct) {
+    return [
+      {
+        id: 'whatsapp_status_outperforming',
+        severity: 'info',
+        title: 'WhatsApp Status is beating Instagram Stories',
+        why: byCost
+          ? `Each result costs ${Math.round(-gap)}% less on Status than on Instagram Stories in ${snapshot.label || 'this period'}.`
+          : `Status gets a ${Math.round(-gap)}% higher click rate than Instagram Stories in ${snapshot.label || 'this period'}.`,
+        action:
+          'Make the next creative for Status first (9:16, short text, clear "Chat with us" offer) and consider moving budget from feed placements into the Stories + Status ad set.',
+        scope: accountScope(),
+        metrics: [...metrics, { label: 'Gap', value: `${Math.round(-gap)}%`, threshold: `≥ ${w.betterPct}%` }],
+      },
+    ];
+  }
+  return [];
+}
+
+/** Click-to-WhatsApp account that isn't using Status: worth trying where Meta has rolled it out. */
+function ruleWhatsAppStatusNotTried(snapshot, t) {
+  if (!moneyRulesApply(snapshot, t)) return [];
+  const acc = snapshot.account || {};
+  if (acc.resultKey !== 'chats' || num(acc.spend) < t.whatsappStatus.minChatSpendToSuggest) return [];
+  const adsets = snapshot.adsets || [];
+  if (!adsets.length || adsets.some((a) => a.whatsappStatus)) return [];
+  if (placement(snapshot, 'whatsapp:status')) return [];
+  const cur = snapshot.currency || t.currency;
+  return [
+    {
+      id: 'whatsapp_status_not_tried',
+      severity: 'info',
+      title: 'Try ads in WhatsApp Status',
+      why: `This account spends on chats (${money(acc.spend, cur)} in ${snapshot.label || 'this period'}) but no ad set uses the new WhatsApp Status placement.`,
+      action:
+        'In the ad creator, tick WhatsApp Status on the next click-to-WhatsApp ad (it runs with Instagram Stories). Use a 9:16 image. If Meta has not switched it on for this account yet, the creator says so.',
+      scope: accountScope(),
+      metrics: [
+        { label: 'Chat ad spend', value: money(acc.spend, cur), threshold: `≥ ${money(t.whatsappStatus.minChatSpendToSuggest, cur)}` },
+        { label: 'Chats started', value: String(Math.round(num(acc.results))) },
+      ],
+    },
+  ];
+}
+
+/** Status ad set that excludes people of unknown age: many WhatsApp users have no age, so reach shrinks. */
+function ruleWhatsAppStatusAgeUnknownOff(snapshot, t) {
+  const cur = snapshot.currency || t.currency;
+  return (snapshot.adsets || [])
+    .filter((a) => a.whatsappStatus && a.userAgeUnknown === false && String(a.status) === 'ACTIVE')
+    .map((a) => ({
+      id: 'whatsapp_status_age_unknown_off',
+      severity: 'info',
+      title: 'WhatsApp Status ad set leaves out people of unknown age',
+      why: 'Many WhatsApp users have no age on file. With "people of unknown age" turned off, Status reaches far fewer people.',
+      action:
+        'Unless the product is age-restricted, turn on people of unknown age for this ad set. WhatsApp already hides age-restricted goods from them.',
+      scope: { type: 'adset', id: a.id || '', name: a.name || 'Ad set' },
+      metrics: [
+        { label: 'Unknown age', value: 'Excluded' },
+        { label: 'Daily budget', value: money(a.dailyBudget, cur) },
+      ],
+    }));
 }
 
 /**
@@ -423,6 +548,9 @@ module.exports = {
     ruleConversionTracking,
     ruleWeekdayWeekend,
     ruleCtrDeclining,
+    ruleWhatsAppStatusVsStories,
+    ruleWhatsAppStatusNotTried,
+    ruleWhatsAppStatusAgeUnknownOff,
   },
   mergeThresholds,
   isWeekend,

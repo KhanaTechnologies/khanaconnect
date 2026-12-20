@@ -291,6 +291,8 @@ function wrapRoute(handler) {
             : err.message || 'Error',
         ...(status === 500 ? { reference: req.errorReference } : {}),
         ...(status === 503 ? { retryable: true } : {}),
+        // Machine-readable reason for 4xx errors the dashboard can act on (e.g. WHATSAPP_STATUS_UNAVAILABLE).
+        ...(status < 500 && /^[A-Z][A-Z0-9_]+$/.test(String(err.code || '')) ? { code: err.code } : {}),
       });
     }
   };

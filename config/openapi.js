@@ -827,9 +827,15 @@ function buildSaasMetaPaths(a) {
     },
     [`${s}/meta/campaigns/whatsapp`]: {
       post: op('post', T, 'Create a click-to-WhatsApp campaign', B, {
-        description: `Creates campaign, ad set and ad on Meta (spends money once active).${capNote}${write}`,
+        description: `Creates campaign, ad set and ad on Meta (spends money once active).${capNote}\n\n**WhatsApp Status** (\`whatsapp_status: true\`): adds \`whatsapp_positions: ["status"]\` with Instagram Stories (Meta won't run Status alone), sends \`user_age_unknown\` explicitly (default true), adds \`wamo_whatsapp_identity_spec\` to the creative and uses Graph v26+. Fails with \`code: WHATSAPP_STATUS_UNAVAILABLE\` when Meta hasn't rolled Status out to the ad account. Never falls back to a website campaign.\n\n**Dry run** (\`dry_run: true\`, 200): nothing is created or spent. Meta validates the campaign with \`execution_options=["validate_only"]\`; the response has \`metaValidation\`, \`statusAvailability\`, \`warnings\` and the ad set / creative payloads that would be sent.${write}`,
         ...jsonBody('SaasMetaWhatsAppCampaignBody', 'Campaign settings'),
-        responses: { 201: J.created, 400: J.badRequest },
+        responses: { 200: J.ok, 201: J.created, 400: J.badRequest },
+      }),
+    },
+    [`${s}/meta/whatsapp-status`]: {
+      get: op('get', T, 'Can this ad account run ads in WhatsApp Status?', B, {
+        description: `Read-only probe (delivery estimate with the Status placement), cached 6 hours per ad account. \`available\` is true, false (not rolled out yet) or null (couldn't tell). Also returns the placement rules. Promoted channels and channel subscriptions have no public API and aren't supported.${read}`,
+        responses: { 400: J.badRequest },
       }),
     },
     [`${s}/meta/campaigns/lead`]: {
@@ -2592,9 +2598,11 @@ function spec() {
             genders: { type: 'array', items: { type: 'integer' }, description: '1 = men, 2 = women. Empty = all.' },
             interests: { type: 'array', items: { type: 'object', additionalProperties: true } },
             custom_audiences: { type: 'array', items: { type: 'object', additionalProperties: true } },
-            publisher_platforms: { type: 'array', items: { type: 'string', enum: ['facebook', 'instagram'] }, description: 'Omit for Advantage+ placements.' },
+            publisher_platforms: { type: 'array', items: { type: 'string', enum: ['facebook', 'instagram', 'whatsapp'] }, description: 'Omit for Advantage+ placements. `whatsapp` is only kept on click-to-WhatsApp ads with Status on.' },
+            whatsapp_positions: { type: 'array', items: { type: 'string', enum: ['status'] } },
             facebook_positions: { type: 'array', items: { type: 'string' } },
-            instagram_positions: { type: 'array', items: { type: 'string' } },
+            instagram_positions: { type: 'array', items: { type: 'string' }, description: '`explore` was removed by Meta in v26 and is dropped.' },
+            messenger_positions: { type: 'array', items: { type: 'string' }, description: 'Messenger Stories (`story`) was removed by Meta and is dropped.' },
             custom_locations: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Pins with lat/lng and radius.' },
             advantage_audience: { type: 'boolean' },
           },
@@ -2620,6 +2628,9 @@ function spec() {
                 message: { type: 'string', description: 'Ad text; also prefilled in the WhatsApp chat (first 500 chars).' },
                 image_hash: { type: 'string', description: 'From `POST /saas/meta/creatives/image`.' },
                 image_url: { type: 'string' },
+                whatsapp_status: { type: 'boolean', default: false, description: 'Also show the ad in WhatsApp Status (with Instagram Stories). Use a 9:16 image.' },
+                user_age_unknown: { type: 'boolean', description: 'Status only. Include people whose age WhatsApp does not know. Default true.' },
+                dry_run: { type: 'boolean', default: false, description: 'Validate and return the payloads without creating anything.' },
               },
             },
           ],
