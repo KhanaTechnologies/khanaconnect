@@ -11,6 +11,7 @@ const {
   mergePartnershipPricing,
   sanitizePublicPricing,
 } = require('../helpers/partnershipPricingDefaults');
+const { fixMojibakeDeep, repairConfigText, PRICING_TEXT_FIELDS } = require('../helpers/fixMojibake');
 
 const router = express.Router();
 
@@ -55,6 +56,16 @@ async function getOrCreateConfig() {
       // A bad saved row must not take the public pricing page down; serve the
       // migrated config from memory and retry the save on the next request.
       console.error('[pricing] config migration save failed:', err.message);
+    }
+  }
+
+  if (repairConfigText(doc)) {
+    try {
+      await doc.save();
+      console.log('[pricing] repaired garbled characters in the saved pricing config');
+    } catch (err) {
+      // Still serve the repaired text from memory; the save is retried on the next request.
+      console.error('[pricing] saving repaired pricing text failed:', err.message);
     }
   }
 
@@ -142,7 +153,7 @@ router.put('/partnership-pricing', authenticateAdmin, wrapRoute(async (req, res)
   ];
 
   allowed.forEach((key) => {
-    if (body[key] !== undefined) doc[key] = body[key];
+    if (body[key] !== undefined) doc[key] = PRICING_TEXT_FIELDS.includes(key) ? fixMojibakeDeep(body[key]) : body[key];
   });
   doc.updatedBy = req.adminClient.clientID;
   doc.markModified('tiers');
