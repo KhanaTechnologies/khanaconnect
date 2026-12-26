@@ -31,6 +31,15 @@ const loginLimiter = rateLimit({
   message: { error: 'Too many login attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
+  handler: (req, res, _next, options) => {
+    // Shopper credential stuffing shows up here first. No email kept, only a hash.
+    require('../helpers/securityEvents').recordSecurityEvent('auth.customer_login_rate_limited', {
+      req,
+      status: options.statusCode,
+      detail: { email: req.body?.email },
+    });
+    res.status(options.statusCode).json(options.message);
+  },
 });
 
 // Password-reset / verification emails: per-IP cap so the endpoints can't be used to

@@ -1,8 +1,9 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
-const { resolvePlatformAdmin } = require('./requireAdmin');
+const { resolvePlatformAdmin, noteAdminAction } = require('./requireAdmin');
 const TeamMember = require('../models/teamMember');
+const { recordSecurityEvent } = require('../helpers/securityEvents');
 
 function resolveBearer(req) {
   const auth = req.headers.authorization || '';
@@ -32,6 +33,12 @@ async function tenantResolver(req, res, next) {
     }
 
     if (headerClientId && tokenClientId && headerClientId !== tokenClientId) {
+      recordSecurityEvent('tenant.cross_access_denied', {
+        req,
+        decoded: claims,
+        status: 403,
+        detail: { target_client_id: headerClientId },
+      });
       return res.status(403).json({ ok: false, message: 'Tenant mismatch' });
     }
 
@@ -90,6 +97,7 @@ async function adminOnly(req, res, next) {
     const adminApiKey = process.env.SAAS_ADMIN_API_KEY || '';
     const incomingApiKey = String(req.headers['x-admin-api-key'] || '');
     if (role === 'admin' || (adminApiKey && safeEqual(incomingApiKey, adminApiKey))) {
+      noteAdminAction(req, res);
       return next();
     }
 
@@ -98,6 +106,8 @@ async function adminOnly(req, res, next) {
       const { decoded } = verifyJwtWithAnySecret(jwt, token);
       if (await resolvePlatformAdmin(decoded)) {
         req.tenant.role = 'admin';
+        req.user = req.user || decoded;
+        noteAdminAction(req, res);
         return next();
       }
     }

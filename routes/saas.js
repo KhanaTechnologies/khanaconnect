@@ -149,6 +149,13 @@ router.post('/billing/payfast/itn', wrapRoute(async (req, res) => {
     res.status(200).json({ ok: true, data: result });
   } catch (err) {
     console.warn('[payfast credits itn]', err.message);
+    if (/signature|validate/i.test(String(err.message || ''))) {
+      require('../helpers/securityEvents').recordSecurityEvent('webhook.signature_failed', {
+        req,
+        status: 200,
+        detail: { source: 'payfast_credits', reason: /signature/i.test(err.message) ? 'invalid' : 'not_valid' },
+      });
+    }
     res.status(200).json({ ok: false, message: 'ITN rejected' });
   }
 }));

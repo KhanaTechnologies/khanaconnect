@@ -1,4 +1,9 @@
 const crypto = require('crypto');
+const { recordSecurityEvent } = require('../helpers/securityEvents');
+
+function webhookSource(envName) {
+  return envName === 'META_APP_SECRET' ? 'meta_ads' : 'whatsapp';
+}
 
 function safeEqualHex(a, b) {
   const A = Buffer.from(String(a || ''), 'utf8');
@@ -37,6 +42,7 @@ function verifyMetaWebhookSignature(appSecretEnvName) {
     const signature = String(req.headers['x-hub-signature-256'] || '');
     if (!signature.startsWith('sha256=')) {
       console.warn(`[webhook] Meta POST rejected: missing x-hub-signature-256 (${appSecretEnvName})`);
+      recordSecurityEvent('webhook.signature_failed', { req, status: 401, detail: { source: webhookSource(appSecretEnvName), reason: 'missing' } });
       return res.status(401).json({ ok: false, message: 'Missing Meta webhook signature' });
     }
     const digest = crypto
@@ -48,6 +54,7 @@ function verifyMetaWebhookSignature(appSecretEnvName) {
       console.warn(
         `[webhook] Meta POST rejected: invalid signature (${appSecretEnvName}) — check WHATSAPP_APP_SECRET / META_APP_SECRET matches the Meta app`
       );
+      recordSecurityEvent('webhook.signature_failed', { req, status: 401, detail: { source: webhookSource(appSecretEnvName), reason: 'invalid' } });
       return res.status(401).json({ ok: false, message: 'Invalid Meta webhook signature' });
     }
     return next();

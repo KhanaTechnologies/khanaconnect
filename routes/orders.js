@@ -619,6 +619,7 @@ router.get('/:id/invoice', authenticateToken, wrapRoute(async (req, res) => {
 }));
 router.post('/update-order-payment', wrapRoute(async (req, res) => {
     if (!orderPaymentWebhookOk(req)) {
+        require('../helpers/securityEvents').recordSecurityEvent('webhook.signature_failed', { req, status: 401, detail: { source: 'order_payment', reason: 'bad_secret' } });
         return res.status(401).json({ error: 'Unauthorized' });
     }
 

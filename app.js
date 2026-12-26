@@ -191,6 +191,10 @@ app.use(compression());
 
 // Trust proxy settings
 app.set('trust proxy', 1);
+
+// Security events: one http.denied_burst event when a source collects 20+ 401/403/429 in 5 minutes.
+const securityEvents = require('./helpers/securityEvents');
+app.use(securityEvents.createDeniedBurstTracker().middleware);
 app.disable('x-powered-by');
 
 /**
@@ -386,6 +390,7 @@ app.use(`${api}/saas`, saasRouter);
 app.use(`${api}/revenue`, revenueCommandCenterRouter);
 app.use(`${api}/team`, teamRouter);
 app.use(`${api}/b2b`, b2bRouter);
+app.use(`${api}/security`, require('./routes/security')());
 app.use(`${api}`, partnershipPricingRouter);
 app.use(`${api}`, partnershipQuoteRouter);
 app.use(api, legalRouter.apiRouter);
@@ -408,6 +413,11 @@ mongoose.connect(process.env.CONNECTION_STRING, {
 .then(async () => {
   console.log('✅ DB Connected!');
   bandwidthMeter.startFlushing();
+  require('./helpers/securityControls').start();
+  securityEvents.recordSecurityEvent('system.started', {
+    actor: 'system',
+    detail: { commit: String(process.env.RENDER_GIT_COMMIT || 'unknown').slice(0, 40) },
+  });
 
   const { resolvePublicBaseUrl } = require('./helpers/publicBaseUrl');
   const publicBase = resolvePublicBaseUrl();

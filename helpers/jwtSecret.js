@@ -69,14 +69,25 @@ function verifyJwtWithAnySecret(jwt, token) {
 
   let lastError = null;
   for (const secret of secrets) {
+    let decoded;
     try {
       // Pin the algorithm: every token here is signed with HS256 (jsonwebtoken's default).
-      return { decoded: jwt.verify(token, secret, { algorithms: ['HS256'] }), secretUsed: secret };
+      decoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
     } catch (err) {
       lastError = err;
       // A token that verified but expired is not worth retrying with other secrets.
       if (err && err.name === 'TokenExpiredError') break;
+      continue;
     }
+    // Emergency controls (sign everyone out / revoke a storefront token): see helpers/securityControls.js.
+    const reason = require('./securityControls').revokedReason(decoded);
+    if (reason) {
+      const revoked = new Error('Token revoked');
+      revoked.name = 'TokenRevokedError';
+      revoked.code = reason;
+      throw revoked;
+    }
+    return { decoded, secretUsed: secret };
   }
   throw lastError || new Error('No JWT secret configured');
 }

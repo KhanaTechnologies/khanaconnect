@@ -24,6 +24,22 @@ async function resolvePlatformAdmin(decoded) {
 }
 
 /**
+ * Records one admin.action security event for each change an admin makes (not for reads).
+ * Method and route template only; no body.
+ */
+function noteAdminAction(req, res) {
+  const method = String(req.method || '').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+  if (/\/security\//.test(String(req.originalUrl || ''))) return; // control.* events cover these
+  if (req._adminActionNoted) return;
+  req._adminActionNoted = true;
+  res.on('finish', () => {
+    const { recordSecurityEvent } = require('../helpers/securityEvents');
+    recordSecurityEvent('admin.action', { req, status: res.statusCode, detail: { method } });
+  });
+}
+
+/**
  * Verifies Bearer JWT and ensures it is a platform-admin session (see resolvePlatformAdmin).
  * Attaches req.user (decoded JWT) and req.adminClient (lean client summary).
  */
@@ -45,10 +61,11 @@ async function requireAdmin(req, res, next) {
       companyName: client.companyName,
       role: client.role,
     };
+    noteAdminAction(req, res);
     return next();
   } catch (err) {
     return res.status(401).json({ success: false, error: 'Invalid or expired token' });
   }
 }
 
-module.exports = { requireAdmin, resolvePlatformAdmin };
+module.exports = { requireAdmin, resolvePlatformAdmin, noteAdminAction };

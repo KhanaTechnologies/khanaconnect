@@ -126,8 +126,17 @@ router.post('/clients/:id/delete-client-token', requireAdmin, wrapRoute(async (r
 
   client.token = null;
   await client.save();
+  // Clearing the stored copy alone left the old token working: also refuse every token issued so far.
+  await require('../helpers/securityControls').revokeStorefront({
+    clientID,
+    by: require('../helpers/securityEvents').actorFromDecoded(req.user),
+  });
+  require('../helpers/securityEvents').recordSecurityEvent('control.storefront_revoked', {
+    req,
+    detail: { target_client_id: clientID, source: 'delete_client_token' },
+  });
 
-  res.status(200).json({ message: 'Client token deleted successfully' });
+  res.status(200).json({ message: 'Client token deleted and revoked. Generate a new one for their website.' });
 }));
 
 function formatClientForAdmin(client) {

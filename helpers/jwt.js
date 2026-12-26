@@ -49,7 +49,7 @@ const authJwt = () => {
       req.auth = decoded;
       return next();
     } catch (e) {
-      const err = new Error(e.message || 'Invalid token');
+      const err = new Error(e.name === 'TokenRevokedError' ? 'Token revoked by an administrator' : e.message || 'Invalid token');
       err.name = 'UnauthorizedError';
       err.status = 401;
       err.statusCode = 401;
@@ -110,6 +110,9 @@ const authJwt = () => {
       // Tracking ingest (no JWT; rate-limited separately)
       { url: new RegExp(`^${apiEsc}/events(/.*)?$`), methods: ['POST', 'OPTIONS'] },
       { url: new RegExp(`^${apiEsc}/events/health/?$`), methods: ['GET', 'OPTIONS'] },
+
+      // Security feed for Deskmate: own key (X-Security-Feed-Key) or admin session, checked in routes/security.js
+      { url: new RegExp(`^${apiEsc}/security/(health|events|summary)/?$`), methods: ['GET', 'OPTIONS'] },
 
       // Payment / Meta webhooks
       { url: new RegExp(`^${apiEsc}/payments/payfast/itn/?$`), methods: ['POST', 'OPTIONS'] },

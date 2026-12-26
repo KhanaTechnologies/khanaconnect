@@ -6,6 +6,17 @@ const Client = require('../models/client');
 const { wrapRoute } = require('../helpers/failureEmail');
 const { requireTeamSession, requireTeamManager } = require('../helpers/teamAuth');
 const { resolvePlatformAdmin } = require('../middleware/requireAdmin');
+const { recordSecurityEvent } = require('../helpers/securityEvents');
+
+/** Security event for a team change (no names or emails: ids and roles only). */
+function teamEvent(req, type, member, extra = {}) {
+  recordSecurityEvent(type, {
+    req,
+    clientID: req.clientID,
+    actor: req.teamSession?.member?._id ? `member:${req.teamSession.member._id}` : req.teamSession?.platformAdmin ? 'platform_admin' : undefined,
+    detail: { member_id: member?._id ? String(member._id) : undefined, org_role: member?.orgRole, ...extra },
+  });
+}
 const {
   normalizeTeamEmail,
   teamMemberEmailExists,
@@ -347,6 +358,7 @@ router.post('/members/invite', requireTeamManager(), wrapRoute(async (req, res) 
       message: result.message,
       member: sanitizeMember(result.member),
     });
+    teamEvent(req, 'team.member_invited', result.member);
     recordTeamActivityFromRequest(req, {
       category: 'team',
       action: 'member.invited',
@@ -452,6 +464,7 @@ router.post('/members', requireTeamManager(), wrapRoute(async (req, res) => {
     message: 'Team member created',
     member: sanitizeMember(member),
   });
+  teamEvent(req, 'team.member_added', member);
   recordTeamActivityFromRequest(req, {
     category: 'team',
     action: 'member.created',
@@ -471,6 +484,7 @@ router.put('/members/:id', requireTeamManager(), wrapRoute(async (req, res) => {
   }
 
   const { firstName, lastName, orgRole, status, password } = req.body;
+  const before = { orgRole: member.orgRole, status: member.status };
 
   if (typeof firstName === 'string') member.firstName = firstName;
   if (typeof lastName === 'string') member.lastName = lastName;
@@ -500,6 +514,15 @@ router.put('/members/:id', requireTeamManager(), wrapRoute(async (req, res) => {
 
   await member.save();
   res.json({ success: true, member: sanitizeMember(member) });
+  if (before.orgRole !== member.orgRole) {
+    teamEvent(req, 'team.member_role_changed', member, { from_role: before.orgRole, to_role: member.orgRole });
+  }
+  if (before.status !== member.status && member.status === 'disabled') {
+    teamEvent(req, 'team.member_disabled', member);
+  }
+  if (password && String(password).length >= 6) {
+    teamEvent(req, 'team.member_password_set', member);
+  }
 }));
 
 router.put('/members/:id/permissions', requireTeamManager(), wrapRoute(async (req, res) => {
@@ -534,6 +557,7 @@ router.put('/members/:id/permissions', requireTeamManager(), wrapRoute(async (re
     message: 'Permissions updated',
     member: sanitizeMember(member),
   });
+  teamEvent(req, 'team.member_permissions_changed', member, { read_only: !!member.permissions?.readOnly });
   recordTeamActivityFromRequest(req, {
     category: 'team',
     action: 'member.permissions_updated',
@@ -559,6 +583,7 @@ router.delete('/members/:id', requireTeamManager(), wrapRoute(async (req, res) =
   const removedEmail = member.email;
   await TeamMember.deleteOne({ _id: member._id });
   res.json({ success: true, message: 'Team member removed' });
+  teamEvent(req, 'team.member_removed', member);
   recordTeamActivityFromRequest(req, {
     category: 'team',
     action: 'member.removed',

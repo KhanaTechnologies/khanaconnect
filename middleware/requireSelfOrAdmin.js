@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const { verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { resolveSessionFromToken } = require('../helpers/teamAuth');
 const { resolvePlatformAdmin } = require('./requireAdmin');
+const { recordSecurityEvent } = require('../helpers/securityEvents');
 
 /**
  * Requires a valid Bearer JWT for the same clientID as :clientId (or :id),
@@ -41,6 +42,12 @@ function requireSelfOrAdmin(paramName = 'clientId') {
 
       const isAdmin = !!(await resolvePlatformAdmin(decoded));
       if (!isAdmin && String(decoded.clientID) !== targetClientId) {
+        recordSecurityEvent('tenant.cross_access_denied', {
+          req,
+          decoded,
+          status: 403,
+          detail: { target_client_id: targetClientId },
+        });
         return res.status(403).json({
           success: false,
           error: 'You can only access your own organization',

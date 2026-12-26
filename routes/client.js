@@ -18,6 +18,7 @@ const {
 const googleService = require('../services/googleService');
 const { encrypt, decrypt } = require('../helpers/encryption'); // ✅ Import from helper
 const { authenticateClientLogin } = require('../helpers/teamLogin');
+const { recordSecurityEvent, recordLoginSuccess, emailHash } = require('../helpers/securityEvents');
 const {
   SESSION_PLACEHOLDER,
   canUseSessionCookie,
@@ -50,7 +51,42 @@ const loginLimiter = rateLimit({
   message: { error: 'Too many login attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
+  handler: (req, res, _next, options) => {
+    recordSecurityEvent('auth.login_rate_limited', {
+      req,
+      clientID: loginClientId(req),
+      status: options.statusCode,
+      detail: { email: req.body?.email, reason: 'per_ip' },
+    });
+    res.status(options.statusCode).json(options.message);
+  },
 });
+
+// Per account as well as per address: a botnet spreading guesses over many IPs still hits this.
+// Only failed attempts count, so a real user who signs in is never held back by it.
+const loginAccountLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.LOGIN_ACCOUNT_FAILS_PER_15MIN) || 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `acct:${loginClientId(req).toLowerCase()}:${emailHash(req.body?.email || '')}`,
+  message: { error: 'Too many login attempts for this account, please try again later.' },
+  handler: (req, res, _next, options) => {
+    recordSecurityEvent('auth.login_rate_limited', {
+      req,
+      clientID: loginClientId(req),
+      status: options.statusCode,
+      detail: { email: req.body?.email, reason: 'per_account' },
+    });
+    res.status(options.statusCode).json(options.message);
+  },
+});
+
+function loginClientId(req) {
+  const v = req.body?.clientID;
+  return typeof v === 'string' ? v.trim().slice(0, 80) : '';
+}
 
 // Helper function to generate a JWT token
 function generateToken(client) {
@@ -102,6 +138,13 @@ function checkDashboardPermission(requiredPermission = 'view') {
       // (platform admins may look at any client).
       const targetClientId = req.params && req.params.clientId != null ? String(req.params.clientId) : '';
       if (!platformAdmin && targetClientId && targetClientId !== String(client.clientID)) {
+        recordSecurityEvent('tenant.cross_access_denied', {
+          req,
+          decoded,
+          clientID: client.clientID,
+          status: 403,
+          detail: { target_client_id: targetClientId },
+        });
         return res.status(403).json({ error: 'You can only access your own organization' });
       }
 
@@ -1930,7 +1973,7 @@ router.get('/:clientId/analytics/dashboard',
 }));
 
 // Client login — Client ID + email + password (platform admin may omit email)
-router.post('/login', loginLimiter, wrapRoute(async (req, res) => {
+router.post('/login', loginLimiter, loginAccountLimiter, wrapRoute(async (req, res) => {
   const result = await authenticateClientLogin({
     clientID: req.body.clientID,
     email: req.body.email,
@@ -1938,7 +1981,24 @@ router.post('/login', loginLimiter, wrapRoute(async (req, res) => {
   });
 
   if (!result.ok) {
+    recordSecurityEvent('auth.login_failed', {
+      req,
+      clientID: loginClientId(req),
+      status: result.status || 400,
+      detail: { email: req.body?.email, reason: result.status === 403 ? 'disabled_or_invited' : 'bad_credentials' },
+    });
     return res.status(result.status || 400).json({ error: result.message });
+  }
+
+  {
+    const member = result.body?.member;
+    const platform = !member && result.body?.role === 'admin';
+    recordLoginSuccess(req, {
+      clientID: result.body?.client?.clientID || loginClientId(req),
+      actor: member?._id ? `member:${member._id}` : platform ? 'platform_admin' : 'anonymous',
+      loginType: platform ? 'platform_admin' : 'team',
+      orgRole: member?.orgRole || null,
+    });
   }
 
   // On the API's own subdomain, keep the session in an HttpOnly cookie and give the
