@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { verifyJwtWithAnySecret } = require('./jwtSecret');
 const { resolveSessionFromToken } = require('./teamAuth');
+const { resolvePlatformAdmin } = require('../middleware/requireAdmin');
 const {
   isClientSubscriptionActive,
   subscriptionBlockedResponse,
@@ -24,6 +25,8 @@ function createDashboardAuth(moduleKey = null) {
     : Array.isArray(moduleKey)
       ? moduleKey
       : [moduleKey];
+
+  const emailOnly = moduleKeys.length > 0 && moduleKeys.every((key) => STOREFRONT_BLOCKED_MODULES.has(key));
 
   function hasModuleAccess(permissions) {
     if (!moduleKeys.length) return true;
@@ -57,6 +60,13 @@ function createDashboardAuth(moduleKey = null) {
         return next();
       }
 
+      // Khana's own Client ID + password login has no team member row, so teamAuth resolves it like a
+      // storefront token. For the email modules, treat it as the admin it is (requireAdmin's check).
+      if (emailOnly && !session.member && decoded.loginType === 'platform_admin' && (await resolvePlatformAdmin(decoded))) {
+        req.teamSession = { ...session, platformAdmin: true, isApiToken: false };
+        return next();
+      }
+
       if (!isClientSubscriptionActive(session.client)) {
         return subscriptionBlockedResponse(res, session.client);
       }
@@ -72,10 +82,10 @@ function createDashboardAuth(moduleKey = null) {
 
         if (session.isApiToken) {
           // Storefront tokens ship in public website code: never let them read inboxes / subscriber lists.
-          // (The password-only platform-admin login also lands here and keeps its access.)
+          // (The password-only platform-admin login also lands here for the other modules: read only.)
           if (req.user.loginType !== 'platform_admin') {
             req.storefrontToken = true; // recorded by the bandwidth meter as 'apitoken' usage
-            if (moduleKeys.length && moduleKeys.every((key) => STOREFRONT_BLOCKED_MODULES.has(key))) {
+            if (emailOnly) {
               return res.status(403).json({
                 error: 'Storefront tokens cannot access this data. Sign in to the dashboard instead.',
               });
