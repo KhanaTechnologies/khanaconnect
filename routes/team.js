@@ -5,6 +5,7 @@ const TeamMember = require('../models/teamMember');
 const Client = require('../models/client');
 const { wrapRoute } = require('../helpers/failureEmail');
 const { requireTeamSession, requireTeamManager } = require('../helpers/teamAuth');
+const { resolvePlatformAdmin } = require('../middleware/requireAdmin');
 const {
   normalizeTeamEmail,
   teamMemberEmailExists,
@@ -116,6 +117,20 @@ router.post('/accept-invite/:token', resetLimiter, wrapRoute(async (req, res) =>
 }));
 
 router.use(requireTeamSession());
+
+/**
+ * Khana's own Client ID + password login has no team member row, so teamAuth resolves it like a
+ * storefront token and it could not open Team. Here, and only here, a verified platform admin
+ * (resolvePlatformAdmin, the same gate as /admin) acts as the owner of its own tenant.
+ */
+router.use(wrapRoute(async (req, _res, next) => {
+  const session = req.teamSession;
+  if (!session.member && req.user?.loginType === 'platform_admin' && (await resolvePlatformAdmin(req.user))) {
+    req.teamSession = { ...session, platformAdmin: true, canManageTeam: true, isApiToken: false };
+  }
+  next();
+}));
+
 router.use(require('../helpers/readOnlyAccess').enforceReadOnlyWrites);
 
 router.get('/permission-presets', wrapRoute(async (req, res) => {
