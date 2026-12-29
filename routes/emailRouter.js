@@ -2192,10 +2192,10 @@ router.post('/newsletter/campaigns/:id/send', validateClientNewsletter, wrapRout
     (async () => {
         try {
             const { processNewsletterCampaign } = require('../jobs/handlers/processNewsletterCampaign');
-            await processNewsletterCampaign({
-                clientID: req.client.clientID,
-                draftId: String(draft._id),
-            });
+            await processNewsletterCampaign(
+                { clientID: req.client.clientID, draftId: String(draft._id) },
+                { sendNow: true }
+            );
         } catch (err) {
             console.error('[newsletter] campaign send failed:', err.message);
         }
