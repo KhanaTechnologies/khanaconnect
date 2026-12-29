@@ -3,6 +3,7 @@ const {
   isAgendaReady,
   isSchedulerDisabled,
   getJobStats,
+  getJobsCollection,
 } = require('../config/agenda');
 
 const QUEUE_DEFINITIONS = [
@@ -95,19 +96,10 @@ function serializeJob(doc) {
 }
 
 async function listQueueJobs(jobName, { limit = 20, statusFilter = null } = {}) {
-  const { getAgenda } = require('../config/agenda');
-  let agenda;
-
-  try {
-    agenda = getAgenda();
-  } catch {
-    return [];
-  }
-
-  if (!agenda._collection) return [];
+  if (!isAgendaReady()) return [];
 
   const fetchLimit = statusFilter ? Math.min(limit * 5, 100) : limit;
-  const docs = await agenda._collection
+  const docs = await getJobsCollection()
     .find({ name: jobName })
     .sort({ lastModifiedAt: -1, nextRunAt: -1, _id: -1 })
     .limit(fetchLimit)

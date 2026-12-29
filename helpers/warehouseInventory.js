@@ -354,7 +354,7 @@ async function upsertWarehouseStock({
       quantity: Math.max(0, Number(quantity) || 0),
       ...(reorderLevel != null ? { reorderLevel: Math.max(0, Number(reorderLevel) || 0) } : {}),
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
   await syncLegacyProductStock(productId);
   queueWarehouseLowStockCheck(clientID);
@@ -384,7 +384,7 @@ async function transferStock({
       $setOnInsert: { clientID, warehouseId: toWarehouseId, productId, variantName, variantValue },
       $inc: { quantity: qty },
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   await syncLegacyProductStock(productId);

@@ -332,7 +332,7 @@ async function completeEmbeddedSignup({
           : {}),
       },
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   // Disable any other active WhatsApp accounts for this tenant so one sender wins.

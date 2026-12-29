@@ -43,16 +43,15 @@ const wishListSchema = new Schema(
 
 wishListSchema.index({ clientID: 1, customerID: 1, name: 1 });
 
-wishListSchema.pre('save', function (next) {
-  if (!this.items || !this.items.length) return next();
+wishListSchema.pre('save', function () {
+  if (!this.items || !this.items.length) return;
   for (const it of this.items) {
     if (it.productID && !it.product) it.product = it.productID;
     it.productID = undefined;
     if (!it.product) {
-      return next(new Error('Each wish list item must reference a product'));
+      throw new Error('Each wish list item must reference a product');
     }
   }
-  next();
 });
 
 const WishList = mongoose.model('WishList', wishListSchema);

@@ -386,13 +386,13 @@ const clientSchema = new Schema({
   toObject: { getters: true } // Important: This ensures getters run when converting to objects
 });
 
-clientSchema.pre('save', function applyCpanelMailDefaults(next) {
+clientSchema.pre('save', function applyCpanelMailDefaults() {
   const email = resolveBusinessEmail(this);
   const domain = extractEmailDomain(email);
-  if (!domain) return next();
+  if (!domain) return;
 
   const mailHost = cpanelMailHostForDomain(domain);
-  if (!mailHost) return next();
+  if (!mailHost) return;
 
   if (!String(this.smtpHost || '').trim()) {
     this.smtpHost = mailHost;
@@ -404,7 +404,6 @@ clientSchema.pre('save', function applyCpanelMailDefaults(next) {
   if (!this.imapPort) {
     this.imapPort = 993;
   }
-  next();
 });
 
 // Virtual to check if any ad platform is enabled
@@ -437,13 +436,6 @@ clientSchema.methods.getDecryptedField = function(fieldPath) {
   const value = this.get(fieldPath);
   return decrypt(value);
 };
-
-// Pre-save middleware to ensure all encrypted fields are properly encrypted
-clientSchema.pre('save', function(next) {
-  // The setters will automatically encrypt fields marked as encryptedString
-  // This middleware just ensures we handle any special cases
-  next();
-});
 
 clientSchema.virtual('id').get(function () {
   return this._id.toHexString();

@@ -622,7 +622,7 @@ class WhatsAppInboxService {
             raw,
           },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
       return doc;
     } catch (e) {
@@ -1653,7 +1653,7 @@ class WhatsAppInboxService {
           assigned_at: new Date(),
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     const task = await this.syncAssignmentTask({

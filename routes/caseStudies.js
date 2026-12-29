@@ -64,7 +64,7 @@ router.put('/admin/case-studies/:id', requireAdmin, wrapRoute(async (req, res) =
   if (!validId(req, res)) return;
   try {
     const item = await CaseStudy.findByIdAndUpdate(req.params.id, { $set: pickEditable(req.body || {}) }, {
-      new: true,
+      returnDocument: 'after',
       runValidators: true,
     });
     if (!item) return res.status(404).json({ success: false, error: 'Not found' });

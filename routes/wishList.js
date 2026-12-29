@@ -128,7 +128,7 @@ router.put('/:listId', requireCustomerAuth, wrapRoute(async (req, res) => {
   const list = await WishList.findOneAndUpdate(
     { _id: req.params.listId, clientID: req.clientID, customerID: req.customerID },
     { $set: update },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!list) return res.status(404).json({ error: 'Wish list not found' });

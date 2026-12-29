@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
-const Agenda = require('agenda');
+const { Agenda, InMemoryNotificationChannel } = require('agenda');
+const { MongoBackend } = require('@agendajs/mongo-backend');
 
 const JOB_NAMES = {
   OUTBOUND_EMAIL: 'outbound-email:send',
@@ -21,6 +22,7 @@ const JOB_NAMES = {
 };
 
 let agendaInstance = null;
+const runningJobIds = new Set();
 
 function isSchedulerDisabled() {
   const flag = process.env.JOB_SCHEDULER_DISABLED;
@@ -36,6 +38,28 @@ function getAgenda() {
 
 function isAgendaReady() {
   return agendaInstance != null;
+}
+
+/** The collection the jobs are kept in, for the queue pages. Read only: change jobs through Agenda. */
+function getJobsCollection() {
+  return mongoose.connection
+    .getClient()
+    .db(process.env.MONGODB_DB_NAME || 'KhanaConnect_ProdDB')
+    .collection(process.env.AGENDA_COLLECTION || 'agendaJobs');
+}
+
+/**
+ * Removes the jobs of one type whose data matches, for example
+ * cancelJobs(JOB_NAMES.SOCIAL_POST, { postId }). Always use this, never agenda.cancel():
+ * Agenda 6 ignores filters it doesn't know, such as 'data.postId', and would then remove
+ * every job of that type, for every client. So a missing or empty value is refused here.
+ */
+async function cancelJobs(jobName, data) {
+  const values = data && typeof data === 'object' ? Object.values(data) : [];
+  if (!Object.values(JOB_NAMES).includes(jobName) || !values.length || !values.every((v) => typeof v === 'string' && v)) {
+    throw new Error('cancelJobs needs a job type and the exact data of the job to cancel');
+  }
+  return getAgenda().cancel({ name: jobName, data });
 }
 
 async function scheduleRetry(agenda, jobName, data, attempt, options = {}) {
@@ -54,11 +78,11 @@ async function scheduleRetry(agenda, jobName, data, attempt, options = {}) {
 }
 
 async function getJobStats(jobName) {
-  if (!agendaInstance || !agendaInstance._collection) {
+  if (!agendaInstance) {
     return { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 };
   }
 
-  const col = agendaInstance._collection;
+  const col = getJobsCollection();
   const now = new Date();
 
   const [waiting, active, failed, delayed, completed] = await Promise.all([
@@ -85,9 +109,9 @@ async function getJobStats(jobName) {
 }
 
 async function getRecentJobs(jobName, limit = 10) {
-  if (!agendaInstance || !agendaInstance._collection) return [];
+  if (!agendaInstance) return [];
 
-  const docs = await agendaInstance._collection
+  const docs = await getJobsCollection()
     .find({ name: jobName })
     .sort({ lastModifiedAt: -1, _id: -1 })
     .limit(limit)
@@ -125,7 +149,10 @@ function registerJobHandlers(agenda) {
   const { processMonthlyIncludedCredits } = require('../jobs/handlers/processMonthlyIncludedCredits');
   const { processMonthlyValueReports } = require('../jobs/handlers/processMonthlyValueReports');
 
-  agenda.define(
+  // Agenda 6 takes the options last.
+  const define = (name, options, handler) => agenda.define(name, handler, options);
+
+  define(
     JOB_NAMES.EVENT_BATCH,
     {
       concurrency: Number(process.env.EVENT_WORKER_CONCURRENCY || 5),
@@ -153,7 +180,7 @@ function registerJobHandlers(agenda) {
     }
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.EVENT_SINGLE,
     { concurrency: Number(process.env.EVENT_WORKER_CONCURRENCY || 5) },
     async (job) => {
@@ -162,7 +189,7 @@ function registerJobHandlers(agenda) {
     }
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.OUTBOUND_EMAIL,
     {
       concurrency: Number(process.env.EMAIL_OUTBOX_WORKER_CONCURRENCY || 3),
@@ -190,7 +217,7 @@ function registerJobHandlers(agenda) {
     }
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.SAAS_USAGE,
     { concurrency: Number(process.env.SAAS_USAGE_WORKER_CONCURRENCY || 5) },
     async (job) => {
@@ -213,19 +240,19 @@ function registerJobHandlers(agenda) {
     }
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.B2B_WAREHOUSE_LOW_STOCK,
     { concurrency: 1, lockLifetime: 15 * 60 * 1000 },
     async () => processB2bWarehouseLowStock()
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.WHATSAPP_AUTO_REPLY,
     { concurrency: 3, lockLifetime: 5 * 60 * 1000 },
     async (job) => processWhatsAppAutoReply(job.attrs.data || {})
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.WHATSAPP_BROADCAST,
     {
       concurrency: Number(process.env.WHATSAPP_BROADCAST_CONCURRENCY || 1),
@@ -234,37 +261,37 @@ function registerJobHandlers(agenda) {
     async (job) => processWhatsAppBroadcast(job.attrs.data || {})
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.PRODUCT_SALES_EXPIRE,
     { concurrency: 1, lockLifetime: 10 * 60 * 1000 },
     async () => expireEndedProductSales()
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.UNPAID_ORDERS_EXPIRE,
     { concurrency: 1, lockLifetime: 15 * 60 * 1000 },
     async () => expireAbandonedUnpaidOrders()
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.CRM_TASK_REMINDERS,
     { concurrency: 1, lockLifetime: 5 * 60 * 1000 },
     async () => processCrmTaskReminders()
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.WHATSAPP_WINDOW_ALERT,
     { concurrency: 1, lockLifetime: 10 * 60 * 1000 },
     async () => processWhatsAppWindowCloseAlerts()
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.MONTHLY_INCLUDED_CREDITS,
     { concurrency: 1, lockLifetime: 30 * 60 * 1000 },
     async () => processMonthlyIncludedCredits()
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.NEWSLETTER_CAMPAIGN,
     {
       concurrency: Number(process.env.NEWSLETTER_CAMPAIGN_CONCURRENCY || 1),
@@ -292,7 +319,7 @@ function registerJobHandlers(agenda) {
     }
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.SOCIAL_POST,
     {
       concurrency: Number(process.env.SOCIAL_POST_CONCURRENCY || 1),
@@ -319,7 +346,7 @@ function registerJobHandlers(agenda) {
 
   // Retry of an automatic order/booking WhatsApp that failed for a temporary reason.
   // safeNotify schedules the next attempt itself, so this never throws.
-  agenda.define(
+  define(
     JOB_NAMES.WHATSAPP_NOTIFY_RETRY,
     { concurrency: 2, lockLifetime: 5 * 60 * 1000 },
     async (job) => {
@@ -330,17 +357,20 @@ function registerJobHandlers(agenda) {
     }
   );
 
-  agenda.define(
+  define(
     JOB_NAMES.MONTHLY_VALUE_REPORTS,
     { concurrency: 1, lockLifetime: Number(process.env.AGENDA_LOCK_MS || 30 * 60 * 1000) },
     async () => processMonthlyValueReports()
   );
 
   agenda.on('start', (job) => {
+    runningJobIds.add(String(job.attrs._id));
     if (job.attrs.name === JOB_NAMES.OUTBOUND_EMAIL) {
       console.log(`📤 Outbound email job ${job.attrs._id} started`);
     }
   });
+
+  agenda.on('complete', (job) => runningJobIds.delete(String(job.attrs._id)));
 
   agenda.on('success', (job) => {
     if (job.attrs.name === JOB_NAMES.OUTBOUND_EMAIL) {
@@ -352,6 +382,11 @@ function registerJobHandlers(agenda) {
     if (job.attrs.name === JOB_NAMES.SAAS_USAGE) {
       console.log(`✅ SaaS usage job ${job.attrs._id} completed`);
     }
+  });
+
+  // Without this, Agenda 6 swallows its own errors (such as a lost database connection).
+  agenda.on('error', (err) => {
+    console.error('❌ Job scheduler error:', err?.message || err);
   });
 
   agenda.on('fail', (err, job) => {
@@ -372,21 +407,22 @@ async function startJobScheduler() {
     throw new Error('MongoDB must be connected before starting Agenda');
   }
 
-  const connectionString = String(process.env.CONNECTION_STRING || '').replace(/^["']|["']$/g, '');
-  if (!connectionString) {
-    throw new Error('CONNECTION_STRING is required for Agenda');
-  }
-
   if (agendaInstance) {
     return agendaInstance;
   }
 
+  const jobsCollection = getJobsCollection();
+  const backend = new MongoBackend({
+    mongo: mongoose.connection.getClient().db(jobsCollection.dbName), // shares the app's connection
+    collection: jobsCollection.collectionName,
+  });
+  // Agenda connects by itself too, but if that fails, start() waits forever. Here it fails with a reason.
+  await backend.connect();
+
   agendaInstance = new Agenda({
-    db: {
-      address: connectionString,
-      collection: process.env.AGENDA_COLLECTION || 'agendaJobs',
-      options: { dbName: process.env.MONGODB_DB_NAME || 'KhanaConnect_ProdDB' },
-    },
+    backend,
+    // Starts a job that is due as soon as it is saved. Agenda 6 otherwise leaves it for the next poll.
+    notificationChannel: new InMemoryNotificationChannel(),
     // Each poll runs one MongoDB find-and-lock per job type (14 of them). At 5 seconds that was
     // ~240k queries/day — ~5 GB/month of Render "service-initiated" bandwidth on its own.
     // Jobs this server creates still start immediately (Agenda runs a just-saved job that is due
@@ -432,9 +468,21 @@ async function startJobScheduler() {
   return agendaInstance;
 }
 
-async function stopJobScheduler() {
+/**
+ * Stops taking new jobs and gives the running ones time to finish (Render allows 30 seconds in all).
+ * A job that is still busy after that is unlocked, so it is not started again from the beginning:
+ * a newsletter would otherwise go out twice. Agenda 6 leaves such a job locked, and another server
+ * would run it again once the lock expires.
+ */
+async function stopJobScheduler({ waitMs = 15000 } = {}) {
   if (!agendaInstance) return;
-  await agendaInstance.stop();
+  const agenda = agendaInstance;
+  await agenda.drain({ timeout: waitMs, closeConnection: false });
+  if (runningJobIds.size) {
+    console.warn(`Stopped while ${runningJobIds.size} job(s) were still busy; they will not be repeated`);
+    await agenda.db.unlockJobs([...runningJobIds]);
+    runningJobIds.clear();
+  }
   agendaInstance = null;
   console.log('Job scheduler stopped');
 }
@@ -446,6 +494,8 @@ module.exports = {
   isSchedulerDisabled,
   startJobScheduler,
   stopJobScheduler,
+  getJobsCollection,
+  cancelJobs,
   getJobStats,
   getRecentJobs,
 };

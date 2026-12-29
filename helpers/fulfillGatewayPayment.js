@@ -29,7 +29,7 @@ async function fulfillGatewayPayment(orderId, totalPrice) {
   const claimed = await Order.findOneAndUpdate(
     { _id: orderId, paid: false, deletedAt: null },
     { $set: setPayload },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!claimed) {
     const existing = await Order.findById(orderId);

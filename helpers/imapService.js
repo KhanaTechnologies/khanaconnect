@@ -175,7 +175,7 @@ async function fetchClientEmails(client) {
             emailData,
             { 
               upsert: true, 
-              new: true,
+              returnDocument: 'after',
               setDefaultsOnInsert: true 
             }
           );
@@ -336,7 +336,7 @@ async function fetchClientSentEmails(client) {
           await Email.findOneAndUpdate(
             { remoteId: emailData.remoteId, clientID: client.clientID },
             emailData,
-            { upsert: true, new: true, setDefaultsOnInsert: true }
+            { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
           );
 
           await updateThreadMetadata(client.clientID, threadId);

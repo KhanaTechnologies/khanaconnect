@@ -72,7 +72,7 @@ async function claimApprovedPost(post, clientId) {
     const closed = await SaasSocialPost.findOneAndUpdate(
       { ...mine, status: from },
       { $set: { status: 'failed', agendaJobId: '', ...fields } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (closed) await emailPostProblem(closed, clientId);
   };
@@ -84,7 +84,7 @@ async function claimApprovedPost(post, clientId) {
   const claimed = await SaasSocialPost.findOneAndUpdate(
     { ...mine, status: 'scheduled' },
     { $set: { status: 'publishing', lastError: '' } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (claimed) return null;
 

@@ -1604,7 +1604,7 @@ async function boostPost(
   const updated = await Client.findOneAndUpdate(
     { clientID: clientId },
     { $push: { 'metaAds.campaigns': campaignDoc } },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('metaAds.campaigns');
 
   const saved = updated?.metaAds?.campaigns?.[updated.metaAds.campaigns.length - 1];

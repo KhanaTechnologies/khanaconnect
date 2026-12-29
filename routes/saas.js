@@ -329,7 +329,7 @@ router.post('/whatsapp/accounts', requireRoles('owner', 'manager', 'operator'), 
           : {}),
       },
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   await SaasWhatsAppAccount.updateMany(
@@ -679,7 +679,7 @@ router.put('/whatsapp/notifications', requireRoles('owner', 'manager'), wrapRout
   const client = await Client.findOneAndUpdate(
     { clientID: clientId },
     { $set },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('whatsapp companyName clientID');
 
   if (!client) {
@@ -1691,13 +1691,9 @@ router.delete('/meta/social-posts/:id/schedule', requireRoles('owner', 'manager'
   if (!post) return res.status(404).json({ ok: false, message: 'Scheduled post not found' });
 
   try {
-    const { getAgenda, isAgendaReady, JOB_NAMES } = require('../config/agenda');
+    const { isAgendaReady, cancelJobs, JOB_NAMES } = require('../config/agenda');
     if (isAgendaReady()) {
-      await getAgenda().cancel({
-        name: JOB_NAMES.SOCIAL_POST,
-        'data.postId': String(post._id),
-        'data.clientId': req.tenant.clientId,
-      });
+      await cancelJobs(JOB_NAMES.SOCIAL_POST, { postId: String(post._id), clientId: req.tenant.clientId });
     }
   } catch (err) {
     console.warn('[meta social] cancel schedule:', err.message);

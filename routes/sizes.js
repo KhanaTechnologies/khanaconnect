@@ -53,7 +53,7 @@ router.put('/:id', validateTokenAndExtractClientID, wrapRoute(async (req, res) =
     const size = await Size.findOneAndUpdate(
         { _id: req.params.id, clientID: req.clientId },
         { name: req.body.name, description: req.body.description },
-        { new: true }
+        { returnDocument: 'after' }
     );
     if (!size) return res.status(404).json({ error: 'Size could not be updated' });
     res.json(size);

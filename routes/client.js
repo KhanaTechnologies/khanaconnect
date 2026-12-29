@@ -1693,7 +1693,7 @@ router.put('/:clientId', requireSelfOrAdmin('clientId'), wrapRoute(async (req, r
   const updatedClient = await Client.findOneAndUpdate(
     { clientID: req.params.clientId }, 
     { $set: updates }, 
-    { new: true }
+    { returnDocument: 'after' }
   ).select('-password -token -sessionToken');
   
   if (!updatedClient) return res.status(404).json({ error: 'Client not found' });
@@ -1741,7 +1741,7 @@ router.put('/:clientId/permissions', requireTeamSession(), requireTeamManager(),
   const updatedClient = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
     { $set: { permissions } },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('permissions');
 
   if (!updatedClient) return res.status(404).json({ error: 'Client not found' });
@@ -1792,7 +1792,7 @@ router.put('/:clientId/analytics/config', requireSelfOrAdmin('clientId'), wrapRo
         ga4PropertyId: googleAnalytics.propertyId // Also update the legacy field
       } 
     },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('analyticsConfig ga4PropertyId');
 
   if (!updatedClient) return res.status(404).json({ error: 'Client not found' });
@@ -2227,7 +2227,7 @@ router.put('/:clientId/ad-integrations/meta', authenticateToken, requireSelfOrAd
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
     { $set: updateData },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('metaAds');
 
   if (!client) return res.status(404).json({ error: 'Client not found' });
@@ -2285,7 +2285,7 @@ router.put('/:clientId/ad-integrations/google', authenticateToken, requireSelfOr
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
     { $set: updateData },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('googleAds');
 
   if (!client) return res.status(404).json({ error: 'Client not found' });
@@ -2310,7 +2310,7 @@ router.put('/:clientId/ad-integrations/tiktok', authenticateToken, requireSelfOr
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
     { $set: updateData },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('tiktokAds');
 
   if (!client) return res.status(404).json({ error: 'Client not found' });
@@ -2335,7 +2335,7 @@ router.put('/:clientId/ad-integrations/pinterest', authenticateToken, requireSel
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
     { $set: updateData },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('pinterestAds');
 
   if (!client) return res.status(404).json({ error: 'Client not found' });
@@ -2382,7 +2382,7 @@ router.put('/:clientId/tracking-settings', authenticateToken, requireSelfOrAdmin
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
     { $set: updateData },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('trackingSettings');
 
   if (!client) return res.status(404).json({ error: 'Client not found' });
@@ -2589,7 +2589,7 @@ router.post('/:clientId/ad-integrations/bulk-update', authenticateToken, require
   const updatedClient = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
     { $set: updateData },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   res.json({
@@ -2672,7 +2672,7 @@ router.post('/:clientId/reset-stats', authenticateToken, wrapRoute(async (req, r
         'trackingStats.lastEventSent': null
       }
     },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('trackingStats');
 
   if (!client) return res.status(404).json({ error: 'Client not found' });

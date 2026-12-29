@@ -241,7 +241,7 @@ router.put(
             usage: req.body.usage || product.usage,
             variants,
             ...catalogFields,
-        }, { new: true });
+        }, { returnDocument: 'after' });
 
         wishlistNotifyService
           .handleProductUpdate(prevSnapshot, updatedProduct.toObject({ depopulate: true }))

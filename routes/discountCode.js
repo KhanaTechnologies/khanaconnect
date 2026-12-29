@@ -327,7 +327,7 @@ router.put('/checkout-codes/:id', authenticateToken, async (req, res) => {
     const updated = await DiscountCode.findOneAndUpdate(
       { _id: req.params.id, clientID: req.clientId },
       { isActive: req.body.isActive },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ error: 'Checkout code not found or does not belong to the client' });
     res.json(updated);

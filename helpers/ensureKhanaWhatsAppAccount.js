@@ -29,7 +29,7 @@ async function ensureKhanaWhatsAppAccountFromEnv() {
         status: 'active',
       },
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   // Avoid #100/33 from findOne picking an older active Khana row (different Phone number ID).

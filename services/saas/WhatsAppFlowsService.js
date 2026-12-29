@@ -108,7 +108,7 @@ class WhatsAppFlowsService {
               last_error: '',
             },
           },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: 'after' }
         );
         upserted.push({
           flow_id: doc.flow_id,
@@ -209,7 +209,7 @@ class WhatsAppFlowsService {
           last_error: validationMsg,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     if (validationMsg) {
@@ -263,7 +263,7 @@ class WhatsAppFlowsService {
     const doc = await SaasWhatsAppFlow.findOneAndUpdate(
       { client_id: clientId, flow_id: id },
       { $set: { status: 'PUBLISHED', published_at: new Date(), last_error: '' } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     return {

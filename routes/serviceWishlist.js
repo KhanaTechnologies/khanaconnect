@@ -142,7 +142,7 @@ router.patch('/:id', requireCustomerAuth, wrapRoute(async (req, res) => {
     const doc = await ServiceWishlistReminder.findOneAndUpdate(
       { _id: req.params.id, clientID: req.clientID, customerID: req.customerID },
       payload,
-      { new: true }
+      { returnDocument: 'after' }
     ).populate('service', 'name price description clientID');
 
     if (!doc) return res.status(404).json({ error: 'Reminder not found' });

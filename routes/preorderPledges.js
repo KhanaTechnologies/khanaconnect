@@ -543,7 +543,7 @@ router.patch('/:id/payment', validateClient, wrapRoute(async (req, res) => {
   const updated = await PreorderPledge.findOneAndUpdate(
     { _id: req.params.id },
     updateData,
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   // Send email notification
