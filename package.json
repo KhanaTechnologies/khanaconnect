@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node app.js",
     "dev": "nodemon app.js",
+    "test": "node --test --test-concurrency=3 \"tests/*.test.js\"",
     "test:adtips": "node tests/adTipsRules.test.js",
     "test:whatsapp-status": "node tests/whatsappStatusAds.test.js"
   },
