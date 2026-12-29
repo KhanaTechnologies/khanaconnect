@@ -3,6 +3,7 @@ const { Category } = require('../models/category');
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const mongoose = require('mongoose');
 require('dotenv').config();
 
@@ -19,7 +20,7 @@ const FILE_TYPE_MAP = {
 const storage = multer.memoryStorage();
 const upload = multer({
   storage,
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     if (!FILE_TYPE_MAP[file.mimetype]) {
       return cb(new Error('Invalid file type'), false);

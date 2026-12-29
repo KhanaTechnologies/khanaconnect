@@ -1,5 +1,6 @@
 const express = require('express');
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const NewsletterDraft = require('../models/NewsletterDraft');
 const { wrapRoute } = require('../helpers/failureEmail');
 const {
@@ -18,7 +19,7 @@ const router = express.Router();
 
 const imageUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (!FILE_TYPE_MAP[file.mimetype]) {
       return cb(new Error('Invalid file type. Use PNG, JPEG, GIF, or WebP.'), false);

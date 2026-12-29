@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const Product = require('../models/product');
 const { Category } = require('../models/category');
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const { body, validationResult } = require('express-validator');
 const { SalesItem } = require('../models/salesItem');
 const { wrapRoute } = require('../helpers/failureEmail'); // ✅ Import wrapRoute
@@ -33,7 +34,7 @@ const FILE_TYPE_MAP = {
 const storage = multer.memoryStorage();
 const upload = multer({ 
     storage,
-    limits: { fileSize: 5 * 1024 * 1024, files: 5 }, // 5MB limit
+    limits: { ...FIELD_NAME_LIMITS, fileSize: 5 * 1024 * 1024, files: 5 }, // 5MB limit
     // Images only: the stored name takes its extension from this map, so anything else
     // would be saved as "<name>.undefined".
     fileFilter: (_req, file, cb) => {
