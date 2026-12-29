@@ -1,6 +1,19 @@
 const BillingService = require('../../services/saas/BillingService');
 const SaasUsageEvent = require('../../models/SaasUsageEvent');
 
+/**
+ * Voided (e.g. Meta reported the WhatsApp message as failed): it must not cost anything.
+ * Gives the credits back if they were already taken; refundUsage never refunds twice.
+ */
+async function closeVoidedUsage(clientId, sourceRef) {
+  const event = await SaasUsageEvent.findOneAndUpdate(
+    { client_id: clientId, source_ref: sourceRef },
+    { $set: { status: 'processed', 'metadata.billedCredits': 0 } }
+  ).lean();
+  await BillingService.refundUsage({ clientId, sourceRef, reason: event?.metadata?.voidReason });
+  return { billedCredits: 0, voided: true };
+}
+
 async function processSaasUsageBilling({
   clientId,
   service,
@@ -13,17 +26,10 @@ async function processSaasUsageBilling({
     throw new Error('Invalid billing job payload');
   }
 
-  // Voided before billing ran (e.g. Meta reported the WhatsApp message as failed): never charge it.
   const event = await SaasUsageEvent.findOne({ client_id: clientId, source_ref: sourceRef })
     .select('metadata')
     .lean();
-  if (event?.metadata?.voided) {
-    await SaasUsageEvent.updateOne(
-      { client_id: clientId, source_ref: sourceRef },
-      { $set: { status: 'processed', 'metadata.billedCredits': 0 } }
-    );
-    return { billedCredits: 0, voided: true };
-  }
+  if (event?.metadata?.voided) return closeVoidedUsage(clientId, sourceRef);
 
   const result = await BillingService.chargeUsage({
     clientId,
@@ -34,8 +40,8 @@ async function processSaasUsageBilling({
     metadata,
   });
 
-  await SaasUsageEvent.updateOne(
-    { client_id: clientId, source_ref: sourceRef },
+  const saved = await SaasUsageEvent.updateOne(
+    { client_id: clientId, source_ref: sourceRef, 'metadata.voided': { $ne: true } },
     {
       $set: {
         status: 'processed',
@@ -43,6 +49,9 @@ async function processSaasUsageBilling({
       },
     }
   );
+
+  // Voided while the charge was being made.
+  if (event && !saved.matchedCount) return closeVoidedUsage(clientId, sourceRef);
 
   return { billedCredits: result.deductedCredits };
 }

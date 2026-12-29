@@ -659,6 +659,20 @@ class BillingService {
     return { refunded: credits };
   }
 
+  /** The charge already made for this message or campaign, if there is one. */
+  static findCharge(clientId, sourceRef, session = null) {
+    return SaasTransaction.findOne({
+      client_id: clientId,
+      reference: String(sourceRef || '').trim(),
+      type: 'deduction',
+      method: 'internal',
+    }).session(session);
+  }
+
+  /**
+   * Take the credits for one message or campaign. A second call with the same clientId and
+   * sourceRef returns the first charge, so a billing job that runs again never charges twice.
+   */
   static async chargeUsage({ clientId, service, messageType, units = 1, sourceRef, metadata = {} }) {
     const client = await Client.findOne({ clientID: clientId }).select('subscription').lean();
     const tier = planIdForClient(client);
@@ -678,6 +692,8 @@ class BillingService {
 
     if (clientId === 'Khana') {
       const account = await this.ensureAccount(clientId);
+      const earlier = await this.findCharge(clientId, sourceRef);
+      if (earlier) return { account, transaction: earlier, rule, deductedCredits: 0 };
       const txn = await SaasTransaction.create({
         client_id: clientId,
         type: 'deduction',
@@ -702,52 +718,68 @@ class BillingService {
     }
 
     await this.ensureMonthlyIncludedCredits(clientId);
+    await this.ensureAccount(clientId);
 
+    let charge;
     const session = await mongoose.startSession();
-    session.startTransaction();
     try {
-      const account = await this.ensureAccount(clientId);
-      if (account.credit_balance < creditsToDeduct) {
-        throw new Error('Insufficient credits');
-      }
+      // Everything is read inside the transaction, and every charge changes the account. Two charges
+      // at the same moment therefore conflict, and MongoDB makes the second one start over.
+      await session.withTransaction(
+        async () => {
+          const account = await SaasBillingAccount.findOne({ client_id: clientId }).session(session);
+          const earlier = await this.findCharge(clientId, sourceRef, session);
+          if (earlier) {
+            charge = {
+              account,
+              transaction: earlier,
+              rule,
+              deductedCredits: Number(earlier.credits || 0),
+            };
+            return;
+          }
 
-      const pools = applyDeductionToPools(account, creditsToDeduct);
-      account.total_spent = Number((account.total_spent + creditsToDeduct).toFixed(4));
-      await account.save({ session });
+          if (account.credit_balance < creditsToDeduct) {
+            throw new Error('Insufficient credits');
+          }
 
-      const txn = await SaasTransaction.create(
-        [
-          {
-            client_id: clientId,
-            type: 'deduction',
-            amount: creditsToDeduct,
-            credits: creditsToDeduct,
-            method: 'internal',
-            reference: sourceRef,
-            status: 'success',
-            metadata: {
-              ...metadata,
-              service,
-              messageType,
-              units,
-              pricingRuleId: String(rule._id),
-              clientTier: tier,
-              fromIncluded: pools.fromIncluded,
-              fromPurchased: pools.fromPurchased,
-              ...volumeMeta,
-            },
-          },
-        ],
-        { session }
+          const pools = applyDeductionToPools(account, creditsToDeduct);
+          account.total_spent = Number((account.total_spent + creditsToDeduct).toFixed(4));
+          account.markModified('total_spent'); // a free charge must change the account too
+          await account.save({ session });
+
+          const [transaction] = await SaasTransaction.create(
+            [
+              {
+                client_id: clientId,
+                type: 'deduction',
+                amount: creditsToDeduct,
+                credits: creditsToDeduct,
+                method: 'internal',
+                reference: sourceRef,
+                status: 'success',
+                metadata: {
+                  ...metadata,
+                  service,
+                  messageType,
+                  units,
+                  pricingRuleId: String(rule._id),
+                  clientTier: tier,
+                  fromIncluded: pools.fromIncluded,
+                  fromPurchased: pools.fromPurchased,
+                  ...volumeMeta,
+                },
+              },
+            ],
+            { session }
+          );
+          charge = { account, transaction, rule, deductedCredits: creditsToDeduct };
+        },
+        { readPreference: 'primary' }
       );
-
-      await session.commitTransaction();
-      return { account, transaction: txn[0], rule, deductedCredits: creditsToDeduct };
-    } catch (e) {
-      await session.abortTransaction();
-      throw e;
+      return charge;
     } finally {
-      session.endSession();
+      await session.endSession();
     }
   }
 }
