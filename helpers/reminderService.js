@@ -8,6 +8,7 @@ const {
     sendCheckOutReminderEmail 
 } = require('../utils/email');
 const WhatsAppService = require('../services/saas/WhatsAppService');
+const { isBookingPast } = require('./bookingStatus');
 
 class ReminderService {
     constructor() {
@@ -52,117 +53,90 @@ class ReminderService {
         console.log('🛑 Booking Reminder Service stopped');
     }
 
-   async checkUpcomingBookings() {
-    try {
+    /** Sends every reminder that is due. Each one goes out once, also when a send fails or two servers run at once. */
+    async checkUpcomingBookings() {
         const now = new Date();
-        
-        console.log(`🔍 Checking for due reminders at: ${now.toISOString()}`);
-
-        // SIMPLE FIX: Find bookings where reminders are scheduled to be sent NOW or in the past
-        // but haven't been sent yet
-        const dueReminders = await Booking.find({
-            'reminders.sent': false,
-            'reminders.scheduledTime': { $lte: now },
-            'status': { $in: ['confirmed', 'scheduled'] }
+        const dueBookings = await Booking.find({
+            reminders: { $elemMatch: { sent: false, scheduledTime: { $lte: now } } },
+            status: { $in: ['confirmed', 'scheduled'] }
         }).populate('assignedTo');
 
-        console.log(`📅 Found ${dueReminders.length} bookings with due reminders`);
+        console.log(`📅 Found ${dueBookings.length} bookings with due reminders`);
 
-        let remindersSent = 0;
+        const clients = new Map(); // one read per business, however many bookings it has
+        let sent = 0;
         let errors = 0;
 
-        for (const booking of dueReminders) {
+        for (const booking of dueBookings) {
             try {
-                console.log(`📋 Processing booking ${booking._id}: ${booking.customerName}`);
-                
-                // Find the unsent reminder
-                const unsentReminder = booking.reminders.find(r => !r.sent && r.scheduledTime <= now);
-                if (!unsentReminder) continue;
-
-                const client = await Client.findOne({ clientID: booking.clientID });
-                if (!client) {
-                    console.error(`❌ Client not found for booking ${booking._id}`);
-                    errors++;
-                    continue;
+                if (!clients.has(booking.clientID)) {
+                    clients.set(booking.clientID, await Client.findOne({ clientID: booking.clientID }));
                 }
+                const client = clients.get(booking.clientID);
+                if (!client) throw new Error(`no client ${booking.clientID}`);
 
-                console.log(`✉️ Sending reminder for booking ${booking._id}`);
+                const reminder = booking.reminders.find(r => !r.sent && r.scheduledTime <= now);
+                if (!reminder || !(await this.claimReminder(booking, reminder, now))) continue;
+                if (this.isTooLate(booking, reminder, now)) continue;
 
-                // Channel: email + WhatsApp. SMS enum values are accepted on reminders but not sent (no SMS provider).
-                if (unsentReminder.type === 'sms') {
-                  console.log(`[reminders] SMS channel not configured — skipping SMS for booking ${booking._id}; email/WhatsApp still used when applicable`);
-                }
-
-                // Send appropriate email based on reminder type
-                const emailSig = client.emailSignature || '';
-                if (unsentReminder.reminderType === 'checkin') {
-                    await sendCheckInReminderEmail(
-                        booking,
-                        client.businessEmail,
-                        client.businessEmailPassword,
-                        client.clientName || booking.clientID,
-                        emailSig
-                    );
-                } else if (unsentReminder.reminderType === 'checkout') {
-                    await sendCheckOutReminderEmail(
-                        booking,
-                        client.businessEmail,
-                        client.businessEmailPassword,
-                        client.clientName || booking.clientID,
-                        emailSig
-                    );
-                } else {
-                    await sendBookingReminderEmail(
-                        booking,
-                        client.businessEmail,
-                        client.businessEmailPassword,
-                        client.clientName || booking.clientID,
-                        emailSig
-                    );
-                }
-            } catch (emailError) {
-                console.error(`❌ Reminder email failed for booking ${booking._id}:`, emailError.message);
-            }
-
-            try {
-                WhatsAppService.safeNotifyBookingReminder({
-                    clientId: booking.clientID || client.clientID,
-                    to: booking.customerPhone,
-                    companyName: client.companyName || client.clientName || booking.clientID,
-                    bookingRef: String(booking._id),
-                    when: WhatsAppService.formatBookingWhen(booking),
-                }).catch(() => {});
-
-                // Mark this specific reminder as sent
-                await Booking.updateOne(
-                    { 
-                        _id: booking._id,
-                        'reminders._id': unsentReminder._id 
-                    },
-                    { 
-                        $set: { 
-                            'reminders.$.sent': true,
-                            'reminders.$.sentAt': new Date()
-                        } 
-                    }
-                );
-
-                remindersSent++;
-                console.log(`✅ Reminder sent for booking ${booking._id}`);
-
-            } catch (bookingError) {
+                await this.sendReminder(booking, reminder, client);
+                sent++;
+            } catch (error) {
                 errors++;
-                console.error(`❌ Failed to process reminder for booking ${booking._id}:`, bookingError.message);
+                console.error(`❌ Failed to process reminder for booking ${booking._id}:`, error.message);
             }
         }
 
-        console.log(`📊 Reminder service completed: ${remindersSent} reminders sent, ${errors} errors`);
-        
-    } catch (error) {
-        console.error('💥 Critical error in reminder service:', error);
-        throw error;
+        console.log(`📊 Reminder service completed: ${sent} reminders sent, ${errors} errors`);
     }
-}
+
+    /**
+     * Marks the reminder as sent, before sending it: a customer who misses one reminder is better
+     * off than one who gets it every five minutes. False when it was already taken.
+     */
+    async claimReminder(booking, reminder, now) {
+        const result = await Booking.updateOne(
+            { _id: booking._id, reminders: { $elemMatch: { _id: reminder._id, sent: false } } },
+            { $set: { 'reminders.$.sent': true, 'reminders.$.sentAt': now } }
+        );
+        return result.modifiedCount === 1;
+    }
+
+    /** No reminder for something that has already happened. */
+    isTooLate(booking, reminder, now) {
+        if (reminder.reminderType === 'checkin' && booking.accommodation?.checkIn) {
+            const arrivalDay = new Date(booking.accommodation.checkIn);
+            arrivalDay.setHours(23, 59, 59, 999);
+            return arrivalDay < now;
+        }
+        return isBookingPast(booking, now);
+    }
+
+    /** By email and WhatsApp. (Reminders of type 'sms' go the same way: there is no SMS provider.) */
+    async sendReminder(booking, reminder, client) {
+        const businessName = client.clientName || booking.clientID;
+        const sendEmail = {
+            checkin: sendCheckInReminderEmail,
+            checkout: sendCheckOutReminderEmail
+        }[reminder.reminderType] || sendBookingReminderEmail;
+
+        WhatsAppService.safeNotifyBookingReminder({
+            clientId: booking.clientID,
+            to: booking.customerPhone,
+            companyName: client.companyName || businessName,
+            bookingRef: String(booking._id),
+            when: WhatsAppService.formatBookingWhen(booking),
+        }).catch(() => {});
+
+        await sendEmail(
+            booking,
+            client.businessEmail,
+            client.businessEmailPassword,
+            businessName,
+            client.emailSignature || ''
+        );
+    }
+
     async processBookingReminders(booking, client, now) {
         let remindersSent = 0;
 
