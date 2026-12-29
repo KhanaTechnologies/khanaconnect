@@ -43,6 +43,7 @@ const newsletterBuilderRouter = require('./newsletterBuilder');
 const { validateNewsletterHtml } = require('../helpers/newsletterBuilder');
 const { isKnownTemplateId } = require('../helpers/newsletterTemplates');
 const NewsletterDraft = require('../models/NewsletterDraft');
+const { processNewsletterCampaign, wasInterrupted } = require('../jobs/handlers/processNewsletterCampaign');
 
 const router = express.Router();
 
@@ -1570,6 +1571,7 @@ function mapDraftToCampaign(draft) {
         sentAt: doc.sentAt ? new Date(doc.sentAt).toISOString() : undefined,
         recipientCount: doc.recipientCount || 0,
         lastSendError: doc.lastSendError || '',
+        partlySent: wasInterrupted(doc),
     };
 }
 
@@ -2191,7 +2193,6 @@ router.post('/newsletter/campaigns/:id/send', validateClientNewsletter, wrapRout
 
     (async () => {
         try {
-            const { processNewsletterCampaign } = require('../jobs/handlers/processNewsletterCampaign');
             await processNewsletterCampaign(
                 { clientID: req.client.clientID, draftId: String(draft._id) },
                 { sendNow: true }

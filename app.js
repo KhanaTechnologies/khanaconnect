@@ -440,6 +440,9 @@ mongoose.connect(process.env.CONNECTION_STRING, {
     console.error('[whatsapp] Failed to seed WhatsApp pricing defaults:', err.message);
   });
 
+  const { markInterruptedCampaignsAfterStart } = require('./jobs/handlers/processNewsletterCampaign');
+  markInterruptedCampaignsAfterStart();
+
   // Create indexes for tracking events
   const TrackingEvent = require('./models/TrackingEvent');
   TrackingEvent.createIndexes().catch(err => {

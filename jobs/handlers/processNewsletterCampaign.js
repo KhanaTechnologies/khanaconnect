@@ -8,6 +8,11 @@ const INTERRUPTED_MESSAGE =
 /** Campaigns this server is sending right now. */
 const sendingNow = new Set();
 
+/** True if the last send was cut off, so some people may already have this campaign. */
+function wasInterrupted(draft) {
+  return draft.status === 'failed' && draft.lastSendError === INTERRUPTED_MESSAGE;
+}
+
 /**
  * Agenda worker: send a saved newsletter campaign/draft to active subscribers.
  * Job data: { clientID, draftId }
@@ -48,6 +53,7 @@ async function sendCampaign({ clientID, draftId, sendNow }) {
   }
 
   if (!sendNow && draft.status === 'sent') return { skipped: true, reason: 'already sent' };
+  if (!sendNow && wasInterrupted(draft)) return { skipped: true, reason: 'interrupted' };
   if (!sendNow && draft.status === 'sending') {
     await NewsletterDraft.updateOne(
       { _id: draft._id, status: 'sending' },
@@ -119,4 +125,34 @@ async function sendCampaign({ clientID, draftId, sendNow }) {
   return result;
 }
 
-module.exports = { processNewsletterCampaign, INTERRUPTED_MESSAGE };
+/**
+ * Marks campaigns that an earlier server was still sending when it stopped. No job comes back for
+ * Send Now, or after a normal stop, so they would show as "sending" forever. Sends nothing.
+ * agendaJobId stays, so that Send Now still cancels a job that is waiting to run again.
+ */
+async function markInterruptedCampaigns(startedAt) {
+  const { modifiedCount } = await NewsletterDraft.updateMany(
+    { status: 'sending', updatedAt: { $lt: startedAt }, _id: { $nin: [...sendingNow] } },
+    { $set: { status: 'failed', lastSendError: INTERRUPTED_MESSAGE } }
+  );
+  if (modifiedCount) console.warn(`[newsletter] ${modifiedCount} campaign(s) were interrupted`);
+  return modifiedCount;
+}
+
+/** Call once at start. During a deploy the old server can go on sending for a while, so this waits first. */
+function markInterruptedCampaignsAfterStart({ waitMs = 5 * 60 * 1000 } = {}) {
+  const startedAt = new Date();
+  setTimeout(() => {
+    markInterruptedCampaigns(startedAt).catch((err) => {
+      console.error('[newsletter] could not mark interrupted campaigns:', err.message);
+    });
+  }, waitMs).unref();
+}
+
+module.exports = {
+  processNewsletterCampaign,
+  markInterruptedCampaigns,
+  markInterruptedCampaignsAfterStart,
+  wasInterrupted,
+  INTERRUPTED_MESSAGE,
+};
