@@ -10,6 +10,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const { wrapRoute } = require('../helpers/failureEmail');
 const { validateItnWithPayfast, payfastHost } = require('../helpers/payfast');
+const { recordSecurityEvent } = require('../helpers/securityEvents');
 const { fulfillGatewayPayment } = require('../helpers/fulfillGatewayPayment');
 const { resolveSessionFromToken } = require('../helpers/teamAuth');
 const { prepareOrderCheckout, prepareBookingCheckout } = require('../helpers/payfastCheckout');
@@ -101,6 +102,7 @@ router.post('/payfast/itn', wrapRoute(async (req, res) => {
   const client = await Client.findOne({ merchant_id: Number(merchantId) });
   if (!client) {
     console.warn('PayFast ITN unknown merchant_id:', merchantId);
+    recordSecurityEvent('webhook.signature_failed', { req, status: 200, detail: { source: 'payfast', reason: 'unknown_merchant' } });
     return res.status(200).send('');
   }
 
@@ -113,6 +115,7 @@ router.post('/payfast/itn', wrapRoute(async (req, res) => {
   const confirmed = await validateItnWithPayfast(body);
   if (!confirmed) {
     console.warn('PayFast ITN validate did not return VALID for order', mPaymentId);
+    recordSecurityEvent('webhook.signature_failed', { req, clientID: client.clientID, status: 200, detail: { source: 'payfast', reason: 'not_valid' } });
     return res.status(200).send('');
   }
 

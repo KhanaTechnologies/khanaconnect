@@ -736,6 +736,7 @@ router.post('/:id/send-statement', validateClient, wrapRoute(async (req, res) =>
 // POST: Payment confirmation (webhook auth only when BOOKING_PAYMENT_WEBHOOK_ENABLED=true)
 router.post('/:id/payment-confirmation', wrapRoute(async (req, res) => {
     if (!bookingPaymentWebhookOk(req)) {
+        require('../helpers/securityEvents').recordSecurityEvent('webhook.signature_failed', { req, status: 401, detail: { source: 'booking_payment', reason: 'bad_secret' } });
         return res.status(401).json({ error: 'Unauthorized' });
     }
 

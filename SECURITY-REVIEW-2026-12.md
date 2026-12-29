@@ -147,8 +147,70 @@ account takeover with a low bar; **Medium** = needs a foothold or limited impact
 13. **POPIA**: add an operator clause to client terms (security measures, breach notice to the client
     without delay, sub-operators Render, MongoDB Atlas, Meta, PayFast, Cloudinary), write a one-page breach
     runbook (who decides, the Regulator's form, a client notice template), and keep a list of where
-    personal data is stored.
+    personal data is stored. *Runbook: done, see `SECURITY-RUNBOOK.md`.*
 14. **Client sites**: run `boilerplate/SECURITY-CHECKLIST.md` for each live client site.
+
+## 5. Re-check for AI-driven attackers (26 December 2026)
+
+### What changed out there
+
+Late-2026 reporting describes attackers handing the routine work to AI agents. Google's threat intelligence
+group saw LLM frameworks automating vulnerability discovery and exploitation without a human in the loop.
+One operator used a set of agents to breach at least 27 companies within hours. Another campaign tried
+about 1,200 websites and got into roughly 100. Researchers who studied these attacks say the agents mostly
+used **stolen credentials, exposed API keys, missing access checks and known CVEs**, not new techniques.
+So the basics matter more, because they are now tested on every site, all the time:
+
+- **Speed:** a known CVE or a leaked key gets used within hours, not weeks.
+- **Scale:** credential stuffing and password spraying spread over thousands of addresses, so per-IP limits
+  alone don't stop them.
+- **Access-control probing:** agents walk every route, swapping ids and tenant ids (IDOR, cross-tenant).
+- **Prompt injection:** any AI that reads customer text (WhatsApp, email, reviews) can be told to do things.
+
+### Re-ranked open findings
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| M7 second factor for admin logins | Medium | **High** | Automated credential attacks make a second factor on the most powerful login the top item. Added now: a per-account limit on failed logins, events for admin and new-network logins, and a sign-everyone-out control. Still needed: TOTP (to-do 11). |
+| M6 dependencies | Medium | **High** | Automated exploitation of known CVEs is the norm now, so upgrades should land within days. Upgrades need your OK (to-do 10). |
+| L1 shopper passwords | Low | **Medium** | Stuffing with reused passwords targets shoppers too. Rate-limited customer logins are now logged. Recommended: 8+ characters, and refuse known-breached passwords. |
+| M8 storefront tokens can't be killed | Medium | **Low** (mostly fixed) | A per-client storefront revocation now exists, and *Delete client token* really revokes. The tokens still live a year. |
+| M2 encryption mode | Medium | Medium | Only matters after a database compromise; AI doesn't change that. |
+| L2 localhost CORS origins | Low | Low | The API refuses unknown origins (checked live). |
+| L9 ITN defence in depth | Low | Low | Failed ITN validations are now logged as `webhook.signature_failed`. |
+
+### What was re-checked
+
+- **PRs merged since the sweep:** khanaconnect #3, #4, #8, #9 and api-service-nexus #5, #6, #9, #10, #11.
+  New routes use the same tenant and role gates (`requireRoles`, `adminOnly` → `resolvePlatformAdmin`),
+  and the Team page change (#11) is enforced by the API, not just the page.
+- **Cross-tenant:** routes taking an id were grep-checked for queries without the tenant's `clientID`. None were
+  found outside admin-only routes; a request body can't pick the tenant once a token names one.
+- **Prompt injection:** the API itself runs no LLM. Deskmate does (sales inbox, web research), so its
+  session is treating inbox and page text as untrusted and keeping every send or post behind Jason's click.
+- **Live sites (passive):** headers, TLS, CORS and common exposed-file paths were checked; the results and
+  follow-ups went to Jason privately.
+
+### Detection and response added
+
+- **Security events** (`helpers/securityEvents.js`, kept 90 days): failed and successful logins,
+  platform-admin logins, logins from a new network, rate-limit hits, team invites, additions, role, status,
+  password and permission changes, admin changes, cross-tenant attempts, bursts of 401/403/429 from one
+  source, webhook and ITN signature failures, and every emergency control. No passwords, tokens,
+  emails, phone numbers, names or message text are stored: emails as a keyed hash, IPs as `a.b.c.x`
+  plus a keyed hash. A flood guard caps writes so an attack can't fill the database. (There are no
+  refresh tokens to log: sessions are one-day JWTs.)
+- **Read-only feed for Deskmate:** `GET /api/v1/security/{health,events,summary}` with its own
+  `X-Security-Feed-Key`. It is made and revoked by the platform admin, stored only as a sha256 hash, and can
+  only read the feed.
+- **Emergency controls** (platform admin only, typed confirmation, each one logged): sign everyone out (all
+  or one client), disable a team member, revoke a client's storefront tokens. Enforced in
+  `verifyJwtWithAnySecret`, so every route honours them within 30 seconds on every server.
+- **Alarm that doesn't need this PC:** high-severity events also email the error inbox (one per type per
+  15 minutes). Recommended: a free external uptime monitor on the API and the main site, so an outage alerts
+  too.
+- **Runbook:** `SECURITY-RUNBOOK.md` covers contain, keep evidence, rotate, restore, and the POPIA notices
+  (checked against ss 21–22 and the Regulator's August 2025 fact sheet).
 
 ## Sources
 
@@ -160,3 +222,5 @@ account takeover with a low bar; **Medium** = needs a foothold or limited impact
 - Express / multer: [Express security releases](https://expressjs.com/2026/02/27/security-releases.html)
 - South Africa / POPIA: [ITWeb on Q1 breach notifications](https://www.itweb.co.za/article/inforeg-raises-alarm-as-data-breaches-hit-788-in-q1/Pero3MZ3wzoqQb6m), [Polity on breach reporting](https://www.polity.org.za/article/data-breach-reporting-responsibilities-and-penalties-in-south-africa-what-businesses-need-to-know-2026-01-28), [Werksmans on the TVET enforcement notice](https://werksmans.com/when-a-misdirected-email-becomes-a-data-breach-the-information-regulator-issues-an-enforcement-notice-on-internal-and-accidental-security-compromises/page/7/), [IOL](https://iol.co.za/ios/2026-04-24-rising-cyber-breaches-put-millions-at-risk/)
 - Post-quantum: [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html), [DigiCert](https://www.digicert.com/articles/pqc/recommendations-for-post-quantum-tls-migration)
+- AI-driven attacks: [BleepingComputer on Google's warning](https://bleepingcomputer.com/news/security/google-warns-that-fully-automated-ai-attacks-are-coming-soon), [Fortune](https://fortune.com/2026/10/21/powerful-new-ai-models-are-powering-a-growing-wave-of-cyber-attacks-experts-say/), [Axios](https://www.axios.com/2026/10/03/rogue-ai-agents-internet-defenses), [The Hacker News](https://thehackernews.com/2026/12/5-ai-attacks-of-2026-what-to-test-on.html)
+- Breach notices: [Information Regulator fact sheet](https://inforegulator.org.za/2025/08/19/fact-sheet-handling-of-security-compromises/), [POPIA s22](https://popia.co.za/section-22-notification-of-security-compromises/), [POPIA s21](https://popia.co.za/section-21-security-measures-regarding-information-processed-by-operator/)
