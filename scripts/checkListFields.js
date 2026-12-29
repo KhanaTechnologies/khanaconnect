@@ -1,7 +1,7 @@
 /**
- * Read-only: counts records whose lists of objects hold plain text or numbers instead.
- * Mongoose 8 ignored such entries. Mongoose 9 refuses to save the record until they are fixed,
- * so run this before moving to version 9. It prints only counts and ids, and changes nothing.
+ * Read-only: finds records whose lists of objects hold something else, such as plain text, and tries
+ * whether this version could save them. Mongoose 8 ignored such entries. Mongoose 9 refuses to save
+ * the record, so run this before moving to version 9. It prints only counts and ids, and changes nothing.
  *
  * Usage, from the folder with your .env:  node scripts/checkListFields.js
  */
@@ -32,19 +32,28 @@ async function main() {
   });
 
   let lists = 0;
+  let handled = 0;
   let problems = 0;
   for (const name of mongoose.modelNames().sort()) {
     const model = mongoose.model(name);
     for (const field of objectLists(model.schema)) {
       lists += 1;
-      const query = { [field]: { $elemMatch: { $exists: true, $not: { $type: ['object', 'null', 'array'] } } } };
-      const count = await model.collection.countDocuments(query);
-      if (!count) continue;
-      problems += count;
-      const some = await model.collection.find(query, { projection: { _id: 1 } }).limit(5).toArray();
-      console.log(`${name}.${field}: ${count} record(s), for example ${some.map((d) => d._id).join(', ')}`);
+      const odd = [{ $exists: true, $not: { $type: ['object', 'null', 'array'] } }, { $type: 'array' }];
+      const query = { $or: odd.map((entry) => ({ [field]: { $elemMatch: entry } })) };
+      const blocked = [];
+      for await (const raw of model.collection.find(query, { projection: { [field]: 1 } })) {
+        // Load it the way the server does. This only checks: nothing is saved.
+        const errors = Object.keys(model.hydrate(raw).validateSync()?.errors || {});
+        const here = errors.map((path) => path.replace(/\.\d+/g, ''));
+        if (here.some((path) => path.startsWith(field) || field.startsWith(path))) blocked.push(raw._id);
+        else handled += 1;
+      }
+      if (!blocked.length) continue;
+      problems += blocked.length;
+      console.log(`${name}.${field}: ${blocked.length} record(s), for example ${blocked.slice(0, 5).join(', ')}`);
     }
   }
+  if (handled) console.log(`${handled} record(s) hold something else, but can be saved.`);
   console.log(`Checked ${lists} lists. ${problems ? `${problems} record(s) need fixing first.` : 'All fine.'}`);
 }
 

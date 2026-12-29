@@ -468,6 +468,18 @@ campaignSchema.statics.hasEmailSignedUp = async function(campaignId, email) {
   return !!existing;
 };
 
+/**
+ * Some older campaigns have plain links in their gallery instead of { url }. Mongoose 9 refuses to save
+ * a campaign with those, so a pledge on it would fail. Read them as normal gallery entries.
+ */
+campaignSchema.pre('init', function(raw) {
+  if (!Array.isArray(raw?.media?.gallery)) return;
+  raw.media.gallery = raw.media.gallery
+    .flat(Infinity)
+    .map((entry) => (typeof entry === 'string' ? { url: entry } : entry))
+    .filter((entry) => entry && typeof entry === 'object');
+});
+
 // Pre-save middleware
 campaignSchema.pre('save', function() {
   // Validate dates
