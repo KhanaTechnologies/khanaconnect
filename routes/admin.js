@@ -208,7 +208,7 @@ router.put("/clients/:id", requireAdmin, wrapRoute(async (req, res) => {
   delete updates.token;
   delete updates.sessionToken;
 
-  const updatedClient = await Client.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true })
+  const updatedClient = await Client.findByIdAndUpdate(req.params.id, { $set: updates }, { returnDocument: 'after' })
     .select('-password -token -sessionToken');
 
   if (!updatedClient) return res.status(404).json({ error: "Client not found" });

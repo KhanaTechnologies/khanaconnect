@@ -454,7 +454,7 @@ router.put('/segments/:id', authenticateClient, wrapRoute(async (req, res) => {
       ...(req.body.preset !== undefined && { preset: req.body.preset }),
       ...(req.body.isActive !== undefined && { isActive: req.body.isActive }),
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!segment) return res.status(404).json({ error: 'Segment not found' });
   res.json({ success: true, segment });
@@ -523,7 +523,7 @@ router.put('/bundles/:id', authenticateClient, wrapRoute(async (req, res) => {
   const bundle = await ProductBundle.findOneAndUpdate(
     { _id: req.params.id, clientID: req.clientId },
     { $set: req.body },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!bundle) return res.status(404).json({ error: 'Bundle not found' });
   res.json({ success: true, bundle });

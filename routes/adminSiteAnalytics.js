@@ -244,7 +244,7 @@ router.put(
     const doc = await AdvertisingPeriod.findOneAndUpdate(
       { _id: req.params.id, isDeleted: false },
       { $set: update },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!doc) {
@@ -261,7 +261,7 @@ router.delete(
     const doc = await AdvertisingPeriod.findOneAndUpdate(
       { _id: req.params.id, isDeleted: false },
       { $set: { isDeleted: true } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!doc) {
       return res.status(404).json({ success: false, error: 'Period not found' });

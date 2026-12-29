@@ -33,7 +33,7 @@ router.delete('/:id', wrapRoute(async (req, res) => {
   const row = await PostingKey.findOneAndUpdate(
     { _id: req.params.id, client_id: req.adminClient.clientID },
     { $set: { revokedAt: new Date() } },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean();
   if (!row) return res.status(404).json({ ok: false, message: 'No such key' });
   return res.json({ ok: true, data: postingKeyView(row) });

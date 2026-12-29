@@ -324,7 +324,7 @@ voteSchema.statics.getVoteCount = async function(campaignId, customerId) {
 };
 
 // Pre-save middleware
-voteSchema.pre('save', async function(next) {
+voteSchema.pre('save', async function() {
   this.$locals = this.$locals || {};
   this.$locals.wasNew = this.isNew;
 
@@ -388,8 +388,6 @@ voteSchema.pre('save', async function(next) {
       });
     }
   }
-  
-  next();
 });
 
 // Post-save middleware — isNew is false after save, so use wasNew from pre-save

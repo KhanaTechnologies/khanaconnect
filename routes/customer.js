@@ -1618,7 +1618,7 @@ router.put('/:id', validatePaidStorefrontToken, requireStaffOrSelfCustomer, asyn
     const updatedCustomer = await Customer.findOneAndUpdate(
       { _id: req.params.id, clientID: req.clientID },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('-passwordHash -emailVerificationToken -resetPasswordToken');
 
     if (!updatedCustomer) {

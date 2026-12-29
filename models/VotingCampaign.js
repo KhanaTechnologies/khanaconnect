@@ -871,13 +871,13 @@ votingCampaignSchema.statics.getCustomerVoteHistory = async function(customerId)
 };
 
 // Pre-save middleware
-votingCampaignSchema.pre('save', function(next) {
+votingCampaignSchema.pre('save', function() {
   if (this.startDate && this.endDate && this.startDate >= this.endDate) {
-    return next(new Error('End date must be after start date'));
+    throw new Error('End date must be after start date');
   }
   
   if (!this.items || this.items.length < 2) {
-    return next(new Error('At least 2 voting items are required'));
+    throw new Error('At least 2 voting items are required');
   }
   
   // Vote count updates must not flip campaign status (timezone edge cases).
@@ -889,8 +889,6 @@ votingCampaignSchema.pre('save', function(next) {
       this.campaignStatus = 'draft';
     }
   }
-  
-  next();
 });
 
 // Pre-update middleware

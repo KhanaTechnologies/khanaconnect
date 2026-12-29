@@ -481,7 +481,7 @@ preorderPledgeSchema.statics.getCampaignStats = async function(campaignId) {
 };
 
 // Pre-save middleware
-preorderPledgeSchema.pre('save', async function(next) {
+preorderPledgeSchema.pre('save', async function() {
   // Set estimated delivery based on campaign end date plus processing time
   if (this.campaignEndDate && !this.estimatedDelivery) {
     const deliveryDate = new Date(this.campaignEndDate);
@@ -526,8 +526,6 @@ preorderPledgeSchema.pre('save', async function(next) {
       }
     }
   }
-  
-  next();
 });
 
 // Pre-update middleware

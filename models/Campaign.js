@@ -469,15 +469,15 @@ campaignSchema.statics.hasEmailSignedUp = async function(campaignId, email) {
 };
 
 // Pre-save middleware
-campaignSchema.pre('save', function(next) {
+campaignSchema.pre('save', function() {
   // Validate dates
   if (this.startDate && this.endDate && this.startDate >= this.endDate) {
-    next(new Error('End date must be after start date'));
+    throw new Error('End date must be after start date');
   }
   
   // Validate funding goal for funding campaigns
   if (this.campaignType === 'funding' && !this.fundingGoal) {
-    next(new Error('Funding goal is required for funding campaigns'));
+    throw new Error('Funding goal is required for funding campaigns');
   }
   
   // Auto-update status based on dates
@@ -489,8 +489,6 @@ campaignSchema.pre('save', function(next) {
       this.status = 'draft';
     }
   }
-  
-  next();
 });
 
 // Pre-update middleware

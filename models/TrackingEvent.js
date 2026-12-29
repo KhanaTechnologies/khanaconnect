@@ -108,7 +108,7 @@ trackingEventSchema.virtual('userId').get(function() {
 });
 
 // Pre-save middleware to ensure we have either customer or anonymousId
-trackingEventSchema.pre('save', function(next) {
+trackingEventSchema.pre('save', function() {
   if (!this.customer && !this.anonymousId) {
     // Generate anonymous ID if neither exists
     this.anonymousId = this.constructor.generateAnonymousId(
@@ -121,8 +121,6 @@ trackingEventSchema.pre('save', function(next) {
   if (!this.eventHash) {
     this.eventHash = this.constructor.generateEventHash(this);
   }
-  
-  next();
 });
 
 // Static method to generate anonymous ID

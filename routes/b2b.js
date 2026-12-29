@@ -471,7 +471,7 @@ router.post('/pricing', authenticateB2B, wrapRoute(async (req, res) => {
       minQty: Math.max(1, Number(minQty) || 1),
       active: active !== false,
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
 
   res.status(201).json({ success: true, pricing: row });
@@ -504,7 +504,7 @@ router.post('/pricing/bulk', authenticateB2B, wrapRoute(async (req, res) => {
         minQty: Math.max(1, Number(entry.minQty) || 1),
         active: entry.active !== false,
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
     results.push(row);
   }

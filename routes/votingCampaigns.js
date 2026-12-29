@@ -1303,7 +1303,7 @@ router.put('/:id', validateClient, wrapRoute(async (req, res) => {
       clientId: req.clientId 
     },
     { ...req.body, updatedAt: new Date() },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (!campaign) {
@@ -1337,7 +1337,7 @@ router.patch('/:id/status', validateClient, wrapRoute(async (req, res) => {
       clientId: req.clientId 
     },
     { campaignStatus: status, updatedAt: new Date() },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!campaign) {
@@ -1670,7 +1670,7 @@ router.delete('/:id', validateClient, wrapRoute(async (req, res) => {
       clientId: req.clientId 
     },
     { isDeleted: true, updatedAt: new Date() },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!campaign) {

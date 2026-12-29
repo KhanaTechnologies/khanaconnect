@@ -779,7 +779,7 @@ class WhatsAppService {
               synced_at: syncedAt,
             },
           },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: 'after' }
         );
         upserted.push({
           id: String(doc._id),
@@ -934,7 +934,7 @@ class WhatsAppService {
           synced_at: syncedAt,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     await this.writeAudit(clientId, {

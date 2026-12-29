@@ -493,7 +493,7 @@ async function sendMail(options) {
         await Email.findOneAndUpdate(
           { clientID, remoteId: persistedMessageId },
           { $set: emailPayload, $unset: { uid: '' } },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
+          { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
         );
         console.log('✅ Email saved to database with threadId:', threadId);
         

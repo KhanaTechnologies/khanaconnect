@@ -28,7 +28,7 @@ class AdsService {
           'metaAds.metaBusinessId': String(metaBusinessId || DEFAULT_AGENCY_BM_ID || '').trim(),
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('metaAds');
 
     if (!client) throw new Error('Client not found');
@@ -86,7 +86,7 @@ class AdsService {
     const updated = await Client.findOneAndUpdate(
       { clientID: clientId },
       { $push: { 'metaAds.campaigns': campaignDoc } },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('metaAds.campaigns');
 
     if (!updated?.metaAds?.campaigns?.length) throw new Error('Failed to save campaign');

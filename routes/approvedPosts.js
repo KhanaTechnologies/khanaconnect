@@ -13,7 +13,7 @@ const SaasSocialPost = require('../models/SaasSocialPost');
 const { wrapRoute } = require('../helpers/failureEmail');
 const { requirePostingKey } = require('../helpers/postingKey');
 const { uploadPublicAsset } = require('../helpers/publicAssetUpload');
-const { getAgenda, isAgendaReady, isSchedulerDisabled, JOB_NAMES } = require('../config/agenda');
+const { getAgenda, isAgendaReady, isSchedulerDisabled, cancelJobs, JOB_NAMES } = require('../config/agenda');
 const rules = require('../helpers/approvedPost');
 
 const router = express.Router();
@@ -127,7 +127,7 @@ router.post('/', readPictures, wrapRoute(async (req, res) => {
   const claimed = await SaasSocialPost.findOneAndUpdate(
     { _id: post._id, status: 'draft', $or: [{ uploadLeaseUntil: null }, { uploadLeaseUntil: { $lt: new Date(now) } }] },
     { $set: { uploadLeaseUntil: new Date(now + UPLOAD_LEASE_MS) } },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean();
   if (!claimed) return no(res, 409, 'in_progress', 'This approval is already being handled.', { retryable: true });
 
@@ -150,7 +150,7 @@ router.post('/', readPictures, wrapRoute(async (req, res) => {
   const scheduled = await SaasSocialPost.findOneAndUpdate(
     { _id: post._id, status: 'draft' },
     { $set: { status: 'scheduled', imageUrls, uploadLeaseUntil: null } },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean();
   if (!scheduled) {
     const current = await SaasSocialPost.findById(post._id).lean();
@@ -180,7 +180,7 @@ router.post('/:approvalId/cancel', wrapRoute(async (req, res) => {
   const key = mine(req, req.params.approvalId);
   const open = { ...key, status: { $in: ['draft', 'scheduled'] } };
   const close = { $set: { status: 'cancelled', agendaJobId: '' } };
-  let post = await SaasSocialPost.findOneAndUpdate(open, close, { new: true }).lean();
+  let post = await SaasSocialPost.findOneAndUpdate(open, close, { returnDocument: 'after' }).lean();
   if (!post) {
     post = await SaasSocialPost.findOne(key).lean();
     if (!post) {
@@ -189,7 +189,7 @@ router.post('/:approvalId/cancel', wrapRoute(async (req, res) => {
         post = (await SaasSocialPost.create({ ...key, destinations: [], status: 'cancelled' })).toObject();
       } catch (err) {
         if (err?.code !== 11000) throw err;
-        post = (await SaasSocialPost.findOneAndUpdate(open, close, { new: true }).lean()) || (await SaasSocialPost.findOne(key).lean());
+        post = (await SaasSocialPost.findOneAndUpdate(open, close, { returnDocument: 'after' }).lean()) || (await SaasSocialPost.findOne(key).lean());
       }
     }
   }
@@ -197,7 +197,7 @@ router.post('/:approvalId/cancel', wrapRoute(async (req, res) => {
     return no(res, 409, 'too_late', 'It is already going out or has gone out.', { data: rules.approvedPostView(post) });
   }
   try {
-    if (isAgendaReady()) await getAgenda().cancel({ name: JOB_NAMES.SOCIAL_POST, 'data.postId': String(post._id) });
+    if (isAgendaReady()) await cancelJobs(JOB_NAMES.SOCIAL_POST, { postId: String(post._id) });
   } catch (err) {
     console.warn('[approved posts] job not removed (it will skip the cancelled post):', err.message);
   }

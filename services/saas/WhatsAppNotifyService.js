@@ -234,7 +234,7 @@ class WhatsAppNotifyService {
           last_notify_error_at: now,
         },
       },
-      { new: true, sort: { updated_at: -1 } }
+      { returnDocument: 'after', sort: { updated_at: -1 } }
     );
     // No connected number: nothing the owner can fix from an alert, and the dashboard already says so.
     if (!account) return;

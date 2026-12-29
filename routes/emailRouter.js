@@ -1582,32 +1582,8 @@ function plainTextToHtml(text) {
         .replace(/\n/g, '<br/>');
 }
 
-async function cancelNewsletterAgendaJob(jobId) {
-    if (!jobId) return;
-    try {
-        const { getAgenda, isAgendaReady, JOB_NAMES } = require('../config/agenda');
-        if (!isAgendaReady()) return;
-        const agenda = getAgenda();
-        const jobs = await agenda.jobs({
-            name: JOB_NAMES.NEWSLETTER_CAMPAIGN,
-            _id: jobId,
-        });
-        // Agenda may store ObjectId — also match by attrs
-        if (jobs?.length) {
-            await Promise.all(jobs.map((j) => j.remove()));
-            return;
-        }
-        await agenda.cancel({
-            name: JOB_NAMES.NEWSLETTER_CAMPAIGN,
-            'data.draftId': String(jobId),
-        });
-    } catch (err) {
-        console.warn('[newsletter] cancel agenda job:', err.message);
-    }
-}
-
 async function scheduleNewsletterCampaignJob({ clientID, draftId, when }) {
-    const { getAgenda, isAgendaReady, isSchedulerDisabled, JOB_NAMES } = require('../config/agenda');
+    const { getAgenda, isAgendaReady, isSchedulerDisabled, cancelJobs, JOB_NAMES } = require('../config/agenda');
     if (isSchedulerDisabled() || !isAgendaReady()) {
         const err = new Error(
             'Job scheduler is not running. Enable it on the server to schedule newsletters, or use Send Now.'
@@ -1616,11 +1592,7 @@ async function scheduleNewsletterCampaignJob({ clientID, draftId, when }) {
         throw err;
     }
     const agenda = getAgenda();
-    await agenda.cancel({
-        name: JOB_NAMES.NEWSLETTER_CAMPAIGN,
-        'data.draftId': String(draftId),
-        'data.clientID': String(clientID),
-    });
+    await cancelJobs(JOB_NAMES.NEWSLETTER_CAMPAIGN, { draftId: String(draftId), clientID: String(clientID) });
     const job = agenda.create(JOB_NAMES.NEWSLETTER_CAMPAIGN, {
         clientID: String(clientID),
         draftId: String(draftId),
@@ -2147,12 +2119,11 @@ router.post('/newsletter/campaigns/:id/send', validateClientNewsletter, wrapRout
 
     if (draft.agendaJobId || draft.status === 'scheduled') {
         try {
-            const { getAgenda, isAgendaReady, JOB_NAMES } = require('../config/agenda');
+            const { isAgendaReady, cancelJobs, JOB_NAMES } = require('../config/agenda');
             if (isAgendaReady()) {
-                await getAgenda().cancel({
-                    name: JOB_NAMES.NEWSLETTER_CAMPAIGN,
-                    'data.draftId': String(draft._id),
-                    'data.clientID': req.client.clientID,
+                await cancelJobs(JOB_NAMES.NEWSLETTER_CAMPAIGN, {
+                    draftId: String(draft._id),
+                    clientID: req.client.clientID,
                 });
             }
         } catch (_) {
@@ -2293,12 +2264,11 @@ router.delete('/newsletter/campaigns/:id/schedule', validateClientNewsletter, wr
     }
 
     try {
-        const { getAgenda, isAgendaReady, JOB_NAMES } = require('../config/agenda');
+        const { isAgendaReady, cancelJobs, JOB_NAMES } = require('../config/agenda');
         if (isAgendaReady()) {
-            await getAgenda().cancel({
-                name: JOB_NAMES.NEWSLETTER_CAMPAIGN,
-                'data.draftId': String(draft._id),
-                'data.clientID': req.client.clientID,
+            await cancelJobs(JOB_NAMES.NEWSLETTER_CAMPAIGN, {
+                draftId: String(draft._id),
+                clientID: req.client.clientID,
             });
         }
     } catch (err) {

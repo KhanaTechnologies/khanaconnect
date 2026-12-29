@@ -34,7 +34,7 @@ router.post('/subscribe', validateToken, wrapRoute(async (req, res) => {
             $set: { name: name || '', clientID, isActive: true },
             $setOnInsert: { dateSubscribed: new Date() },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
     );
 
     res.status(201).send('Subscription successful.');

@@ -239,7 +239,7 @@ router.delete('/drafts/:id', wrapRoute(async (req, res) => {
   const draft = await NewsletterDraft.findOneAndUpdate(
     { _id: req.params.id, clientID: req.client.clientID, isDeleted: false },
     { isDeleted: true },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!draft) {

@@ -132,10 +132,10 @@ stubModule('config/agenda.js', {
       };
       return job;
     },
-    cancel: async (f) => {
-      jobs = jobs.filter((j) => j.data.postId !== f['data.postId']);
-    },
   }),
+  cancelJobs: async (name, data) => {
+    jobs = jobs.filter((j) => j.name !== name || j.data.postId !== data.postId);
+  },
 });
 
 let publishResult = null;
