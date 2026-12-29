@@ -123,6 +123,9 @@ const authJwt = () => {
       `${api}/orders/update-order-payment`,
       { url: new RegExp(`^${apiEsc}/bookings/[^/]+/payment-confirmation/?$`), methods: ['POST', 'OPTIONS'] },
 
+      // Posts approved in Deskmate: a posting key, not a JWT (helpers/postingKey.js checks it)
+      { url: new RegExp(`^${apiEsc}/approved-posts(/.*)?$`), methods: ['GET', 'POST'] },
+
       // Storefront discount check
       `${api}/discountcode/verify-discount-code`,
     ],
