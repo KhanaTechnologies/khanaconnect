@@ -20,14 +20,7 @@ function resolveKhanaEmailLogoUrl() {
 const GRADIENT_CSS = EMAIL_TOKENS.brand.gradientCss;
 const GRADIENT_FALLBACK = EMAIL_TOKENS.brand.gradientFallback;
 
-function escapeHtml(s) {
-  if (s == null) return '';
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const { escapeHtml } = require('./escapeHtml');
 
 /**
  * @param {object} opts

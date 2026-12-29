@@ -19,11 +19,7 @@ function graphVersionFromBase() {
   return m ? m[1] : 'v25.0';
 }
 
-function httpError(message, status = 400) {
-  const err = new Error(message);
-  err.status = status;
-  return err;
-}
+const { httpError } = require('../../helpers/httpError');
 
 function formatGraphError(err) {
   const fb = err?.response?.data?.error;

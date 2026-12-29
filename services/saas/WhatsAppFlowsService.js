@@ -9,11 +9,7 @@ const WhatsAppService = require('./WhatsAppService');
 
 const WA_API_BASE = process.env.WHATSAPP_GRAPH_BASE || 'https://graph.facebook.com/v25.0';
 
-function httpError(message, status = 400) {
-  const err = new Error(message);
-  err.status = status;
-  return err;
-}
+const { httpError } = require('../../helpers/httpError');
 
 function formatMetaError(err) {
   const data = err?.response?.data;

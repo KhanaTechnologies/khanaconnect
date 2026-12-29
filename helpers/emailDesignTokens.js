@@ -57,14 +57,7 @@ const EMAIL_TOKENS = {
   },
 };
 
-function escapeHtml(s) {
-  if (s == null) return '';
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const { escapeHtml } = require('./escapeHtml');
 
 function resolveKhanaEmailLogoUrl() {
   const override = process.env.KHANA_EMAIL_LOGO_URL;

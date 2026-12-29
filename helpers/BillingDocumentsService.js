@@ -9,19 +9,9 @@ const SaasBillingAccount = require('../models/SaasBillingAccount');
 const { getBusinessBankDetails } = require('./khanaBankDetails');
 const { getCreditPack } = require('./creditPacks');
 
-function httpError(message, status = 400) {
-  const err = new Error(message);
-  err.status = status;
-  return err;
-}
+const { httpError } = require('./httpError');
 
-function escapeHtml(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const { escapeHtml } = require('./escapeHtml');
 
 function formatZar(n) {
   return `R${Number(n || 0).toFixed(2)}`;
