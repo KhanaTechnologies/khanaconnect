@@ -4,6 +4,7 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const VotingCampaign = require('../models/VotingCampaign');
 const Vote = require('../models/Vote');
 const Customer = require('../models/customer');
@@ -149,7 +150,7 @@ function withResolvedCampaignImages(campaignLike, req) {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     if (!FILE_TYPE_MAP[file.mimetype]) {
       req.fileValidationError = 'Invalid file type. Use JPEG or PNG.';

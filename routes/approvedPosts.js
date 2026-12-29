@@ -7,6 +7,7 @@
  */
 const express = require('express');
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const crypto = require('crypto');
 const SaasSocialPost = require('../models/SaasSocialPost');
 const { wrapRoute } = require('../helpers/failureEmail');
@@ -20,7 +21,7 @@ const UPLOAD_LEASE_MS = 3 * 60 * 1000;
 
 const pictures = multer({
   storage: multer.memoryStorage(),
-  limits: { files: rules.MAX_IMAGES, fileSize: rules.MAX_IMAGE_BYTES, fields: 10, fieldSize: 20 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, files: rules.MAX_IMAGES, fileSize: rules.MAX_IMAGE_BYTES, fields: 10, fieldSize: 20 * 1024 },
 }).array('images', rules.MAX_IMAGES);
 
 function readPictures(req, res, next) {

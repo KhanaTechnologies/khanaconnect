@@ -1,6 +1,7 @@
 const express = require('express');
 const { parsePlanInput, planIdForClient, planSummary } = require('../helpers/clientPlan');
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const { tenantResolver, adminOnly, requireRoles } = require('../middleware/saasTenant');
 const { idempotencyGuard } = require('../middleware/saasIdempotency');
 const { verifyMetaWebhookSignature, handleMetaWebhookChallenge } = require('../middleware/saasWebhookVerifier');
@@ -28,11 +29,11 @@ const Client = require('../models/client');
 const router = express.Router();
 const inboxUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 16 * 1024 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, fileSize: 16 * 1024 * 1024 },
 });
 const instagramMediaUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 100 * 1024 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, fileSize: 100 * 1024 * 1024 },
 });
 
 // Public Meta webhook challenge + signed event callbacks (reusable verifier middleware).

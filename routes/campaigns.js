@@ -4,6 +4,7 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const path = require('path');
 const Campaign = require('../models/Campaign');
 const PreorderPledge = require('../models/PreorderPledge');
@@ -37,7 +38,7 @@ const fileFilter = (req, file, cb) => {
   cb(null, true);
 };
 
-const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 }, fileFilter });
+const upload = multer({ storage, limits: { ...FIELD_NAME_LIMITS, fileSize: 5 * 1024 * 1024 }, fileFilter });
 
 const validateClient = createDashboardAuth('preorder');
 

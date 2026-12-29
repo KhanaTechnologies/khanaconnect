@@ -2,6 +2,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const multer = require('multer');
+const { FIELD_NAME_LIMITS } = require('../helpers/uploadLimits');
 const path = require('path');
 const fs = require('fs');
 const jwt = require('jsonwebtoken');
@@ -272,11 +273,11 @@ async function findOriginalMessageForThreading(clientID, inReplyTo, threadId) {
 
 // --- Multer setup for attachments ---
 const storage = multer.memoryStorage();
-const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } }); // 10MB limit
+const upload = multer({ storage, limits: { ...FIELD_NAME_LIMITS, fileSize: 10 * 1024 * 1024 } }); // 10MB limit
 
 const signatureUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 3 * 1024 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, fileSize: 3 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ok = /\.(png|jpg|jpeg|gif|webp)$/i.test(file.originalname);
     cb(ok ? null : new Error('Only PNG, JPG, GIF, or WebP images allowed'), ok);
@@ -285,7 +286,7 @@ const signatureUpload = multer({
 
 const emailLogoUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 2 * 1024 * 1024 },
+  limits: { ...FIELD_NAME_LIMITS, fileSize: 2 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ok = /\.(png|jpg|jpeg|gif|webp|svg)$/i.test(file.originalname) ||
       ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'].includes(file.mimetype);
