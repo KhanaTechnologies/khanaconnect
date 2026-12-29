@@ -388,6 +388,8 @@ app.use(`${api}/email`, emailRouter);
 app.use(`${api}/saas`, saasRouter);
 app.use(`${api}/posting-keys`, require('./routes/postingKeys'));
 app.use(`${api}/approved-posts`, require('./routes/approvedPosts'));
+app.use(`${api}/report-keys`, require('./routes/reportKeys'));
+app.use(`${api}/client-report`, require('./routes/clientReport'));
 app.use(`${api}/revenue`, revenueCommandCenterRouter);
 app.use(`${api}/team`, teamRouter);
 app.use(`${api}/b2b`, b2bRouter);

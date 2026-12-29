@@ -126,6 +126,9 @@ const authJwt = () => {
       // Posts approved in Deskmate: a posting key, not a JWT (helpers/postingKey.js checks it)
       { url: new RegExp(`^${apiEsc}/approved-posts(/.*)?$`), methods: ['GET', 'POST'] },
 
+      // One client's monthly totals for Deskmate: a report key, not a JWT (helpers/reportKey.js checks it)
+      { url: new RegExp(`^${apiEsc}/client-report/?$`), methods: ['GET'] },
+
       // Storefront discount check
       `${api}/discountcode/verify-discount-code`,
     ],

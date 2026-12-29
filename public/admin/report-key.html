@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Deskmate report keys</title>
+  <style>
+    :root { --bg: #f6f7fb; --card: #fff; --ink: #1b2559; --muted: #5b6487; --line: #dfe3f0; --bad: #b3261e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #10142b; --card: #1a2040; --ink: #eef1ff; --muted: #a9b1d3; --line: #2e3763; --bad: #ff9c94; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+    main { max-width: 640px; margin: 0 auto; padding: 32px 20px; }
+    h1 { font-size: 1.5rem; margin: 0 0 8px; }
+    h2 { font-size: 1.05rem; margin: 0 0 8px; }
+    p { margin: 0 0 12px; }
+    .muted { color: var(--muted); font-size: .92rem; }
+    section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-top: 20px; }
+    button { font: inherit; font-weight: 600; border: 1px solid var(--line); border-radius: 8px; padding: 9px 16px; cursor: pointer; background: transparent; color: var(--ink); white-space: nowrap; }
+    button.main { background: #1b2559; color: #fff; border-color: #1b2559; }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #7aa2ff; outline-offset: 2px; }
+    select { font: inherit; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); margin-bottom: 12px; }
+    input { font: 14px/1.4 Consolas, monospace; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); margin-bottom: 12px; }
+    ul { list-style: none; margin: 0 0 12px; padding: 0; }
+    li { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+    li:first-child { border-top: 0; }
+    #message { color: var(--bad); margin-top: 16px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Deskmate report keys</h1>
+    <p>With a client's key, Deskmate can read that client's monthly totals: sales, orders, bookings, visits and ad numbers. It can't see who their customers are, and it can't change anything.</p>
+    <p id="message" role="alert" hidden></p>
+    <section id="fresh" hidden>
+      <h2>Your new key</h2>
+      <p>Paste it into Deskmate now. It is shown only once.</p>
+      <label for="key" class="muted" id="keyFor">Report key</label>
+      <input id="key" readonly />
+      <button type="button" class="main" id="copy">Copy key</button>
+    </section>
+    <section id="keys" hidden>
+      <h2>Keys</h2>
+      <ul id="list"></ul>
+      <p id="none" class="muted" hidden>No keys yet.</p>
+      <label for="client" class="muted">Client</label>
+      <select id="client"></select>
+      <button type="button" class="main" id="create">Create a key</button>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const url = '/api/v1/report-keys';
+    const day = (d) => (d ? new Date(d).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+
+    function say(text) { $('message').textContent = text || ''; $('message').hidden = !text; }
+
+    async function call(method, path = '', body) {
+      const res = await fetch(url + path, {
+        method,
+        credentials: 'same-origin',
+        // The dashboard's login cookie is used; this page never sees a password or session.
+        headers: { Authorization: 'Bearer cookie-session', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) return json.data;
+      throw new Error(res.status === 401 || res.status === 403
+        ? 'Sign in to the Khana dashboard as the owner first, then reload this page.'
+        : json.message || json.error || 'Something went wrong. Try again.');
+    }
+
+    async function show() {
+      const { clients, keys: rows } = await call('GET');
+      const picked = $('client').value;
+      $('client').replaceChildren(...clients.map((c) => new Option(c.companyName, c.clientId, false, c.clientId === picked)));
+      $('create').disabled = !clients.length;
+      $('keys').hidden = false;
+      $('none').hidden = rows.length > 0;
+      $('list').replaceChildren(...rows.map((k) => {
+        const li = document.createElement('li');
+        const text = document.createElement('div');
+        const name = document.createElement('div');
+        name.textContent = `${k.companyName}, ends in ${k.last4}`;
+        const info = document.createElement('div');
+        info.className = 'muted';
+        info.textContent = k.revokedAt ? `Switched off ${day(k.revokedAt)}`
+          : `Made ${day(k.createdAt)}, works until ${day(k.expiresAt)}. ${k.lastUsedAt ? `Last used ${day(k.lastUsedAt)}` : 'Not used yet'}.`;
+        text.append(name, info);
+        li.append(text);
+        if (!k.revokedAt && new Date(k.expiresAt) > new Date()) {
+          const off = document.createElement('button');
+          off.type = 'button';
+          off.textContent = 'Switch off';
+          off.addEventListener('click', run(async () => {
+            if (!confirm(`Switch off the key for ${k.companyName}? Deskmate can no longer read their numbers with it.`)) return;
+            await call('DELETE', '/' + k.id);
+            await show();
+          }));
+          li.append(off);
+        }
+        return li;
+      }));
+    }
+
+    function run(fn) {
+      return async () => { say(''); try { await fn(); } catch (err) { say(err.message); } };
+    }
+
+    $('create').addEventListener('click', run(async () => {
+      const made = await call('POST', '', { clientId: $('client').value });
+      $('keyFor').textContent = `Report key for ${made.companyName}`;
+      $('key').value = made.token;
+      $('fresh').hidden = false;
+      $('copy').textContent = 'Copy key';
+      await show();
+      $('key').focus();
+      $('key').select();
+    }));
+    $('copy').addEventListener('click', run(async () => {
+      await navigator.clipboard.writeText($('key').value);
+      $('copy').textContent = 'Copied';
+    }));
+    run(show)();
+  </script>
+</body>
+</html>
