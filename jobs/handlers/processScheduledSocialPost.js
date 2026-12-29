@@ -1,6 +1,9 @@
 const SaasSocialPost = require('../../models/SaasSocialPost');
 const MetaAdsService = require('../../services/saas/MetaAdsService');
 const failureEmail = require('../../helpers/failureEmail');
+const { MAX_LATE_MS, mayHaveGoneOut } = require('../../helpers/approvedPost');
+
+const STUCK_MS = 10 * 60 * 1000;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -59,6 +62,43 @@ async function emailPostProblem(post, clientId) {
 }
 
 /**
+ * A post approved in Deskmate goes out at most once. Exactly one run may take it from scheduled
+ * to publishing; a run that finds it already publishing follows a crash, and publishing again
+ * could double it. @returns {Promise<{ skipped: true, reason: string } | null>} null = go ahead
+ */
+async function claimApprovedPost(post, clientId) {
+  const mine = { _id: post._id, client_id: clientId };
+  const close = async (from, fields) => {
+    const closed = await SaasSocialPost.findOneAndUpdate(
+      { ...mine, status: from },
+      { $set: { status: 'failed', agendaJobId: '', ...fields } },
+      { new: true }
+    );
+    if (closed) await emailPostProblem(closed, clientId);
+  };
+
+  if (post.status === 'scheduled' && Date.now() - new Date(post.scheduledFor).getTime() > MAX_LATE_MS) {
+    await close('scheduled', { lastError: 'The server was not running at the approved time, so it was not posted.' });
+    return { skipped: true, reason: 'missed_time' };
+  }
+  const claimed = await SaasSocialPost.findOneAndUpdate(
+    { ...mine, status: 'scheduled' },
+    { $set: { status: 'publishing', lastError: '' } },
+    { new: true }
+  );
+  if (claimed) return null;
+
+  if (post.status === 'publishing' && Date.now() - new Date(post.updatedAt).getTime() > STUCK_MS) {
+    await close('publishing', {
+      outcomeUnknown: true,
+      lastError: 'The server stopped while posting. Check Facebook and Instagram: it may have gone out.',
+    });
+    return { skipped: true, reason: 'outcome_unknown' };
+  }
+  return { skipped: true, reason: 'not_scheduled' };
+}
+
+/**
  * @param {object} data { clientId, postId }
  * @param {object} [opts]
  * @param {boolean} [opts.isLastAttempt=true] a full failure is emailed only on the last try,
@@ -74,6 +114,10 @@ async function processScheduledSocialPost(data = {}, { isLastAttempt = true } = 
   if (post.status === 'cancelled') return { skipped: true, reason: 'cancelled' };
   if (post.status === 'published') return { skipped: true, reason: 'already_published' };
 
+  if (post.approvalId) {
+    const skip = await claimApprovedPost(post, clientId);
+    if (skip) return skip;
+  }
   post.status = 'publishing';
   post.lastError = '';
   await post.save();
@@ -95,6 +139,7 @@ async function processScheduledSocialPost(data = {}, { isLastAttempt = true } = 
     post.agendaJobId = '';
     post.status = hasOk && hasErr ? 'partial' : hasOk ? 'published' : 'failed';
     post.lastError = hasErr ? results.errors.map((e) => `${e.platform}: ${e.message}`).join(' | ') : '';
+    if (post.approvalId && hasErr) post.outcomeUnknown = results.errors.some((e) => mayHaveGoneOut(e.message));
     await post.save();
     if (post.status === 'partial' || post.status === 'failed') {
       await emailPostProblem(post, clientId);
@@ -103,6 +148,7 @@ async function processScheduledSocialPost(data = {}, { isLastAttempt = true } = 
   } catch (err) {
     post.status = 'failed';
     post.lastError = err.message || 'Publish failed';
+    if (post.approvalId) post.outcomeUnknown = mayHaveGoneOut(post.lastError);
     post.agendaJobId = '';
     await post.save();
     if (isLastAttempt) await emailPostProblem(post, clientId);

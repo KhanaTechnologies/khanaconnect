@@ -45,6 +45,9 @@ const ALLOWED_ORIGINS = [
   'https://www.herbeauty.co.za',
   'https://khanatechnologies.co.za',
   'https://www.khanatechnologies.co.za',
+  // The API's own pages (public/admin/posting-key.html). Uploaded files can't use this: they are
+  // served with a sandbox CSP, so a page among them has no origin.
+  'https://api.khanatechnologies.co.za',
   'https://www.gratiiam.co.za',
   'https://gratiiam.co.za',
   'https://dentonvisionmining.co.za',
@@ -383,6 +386,8 @@ app.use(`${api}/campaigns`, campaignsRouter);
 app.use(`${api}/votingcampaigns`, votingCampaignsRouter);
 app.use(`${api}/email`, emailRouter);
 app.use(`${api}/saas`, saasRouter);
+app.use(`${api}/posting-keys`, require('./routes/postingKeys'));
+app.use(`${api}/approved-posts`, require('./routes/approvedPosts'));
 app.use(`${api}/revenue`, revenueCommandCenterRouter);
 app.use(`${api}/team`, teamRouter);
 app.use(`${api}/b2b`, b2bRouter);
