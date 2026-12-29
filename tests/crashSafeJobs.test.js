@@ -32,6 +32,8 @@ function matches(doc, filter) {
   return Object.entries(filter).every(([key, want]) => {
     const value = at(doc, key);
     if (want && typeof want === 'object' && '$ne' in want) return value !== want.$ne;
+    if (want && typeof want === 'object' && '$lt' in want) return value < want.$lt;
+    if (want && typeof want === 'object' && '$nin' in want) return !want.$nin.includes(value);
     return String(value) === String(want);
   });
 }
@@ -83,7 +85,7 @@ class FakeModel {
     }
     const doc = this.docs.find((d) => matches(d, filter));
     const before = this.hydrate(doc);
-    if (doc) put(doc, update.$set);
+    if (doc) put(doc, { updatedAt: new Date(), ...update.$set });
     return before;
   }
 
@@ -94,13 +96,21 @@ class FakeModel {
     });
   }
 
+  updateMany(filter, update) {
+    return this.query(() => {
+      const found = this.docs.filter((doc) => matches(doc, filter));
+      found.forEach((doc) => put(doc, { updatedAt: new Date(), ...update.$set }));
+      return { matchedCount: found.length, modifiedCount: found.length };
+    });
+  }
+
   findOneAndUpdate(filter, update) {
     return this.query(() => this.change(filter, update));
   }
 
   async create(input) {
     const list = [].concat(input).map((fields) => {
-      const doc = { _id: String(new mongoose.Types.ObjectId()), ...structuredClone(this.defaults), ...structuredClone(fields) };
+      const doc = { _id: String(new mongoose.Types.ObjectId()), updatedAt: new Date(), ...structuredClone(this.defaults), ...structuredClone(fields) };
       this.docs.push(doc);
       return this.hydrate(doc);
     });
@@ -150,7 +160,13 @@ async function main() {
   const SaasTransaction = load('models/SaasTransaction.js');
   const SaasUsageEvent = load('models/SaasUsageEvent.js');
   const BillingService = load('services/saas/BillingService.js');
-  const { processNewsletterCampaign, INTERRUPTED_MESSAGE } = load('jobs/handlers/processNewsletterCampaign.js');
+  const {
+    processNewsletterCampaign,
+    markInterruptedCampaigns,
+    markInterruptedCampaignsAfterStart,
+    wasInterrupted,
+    INTERRUPTED_MESSAGE,
+  } = load('jobs/handlers/processNewsletterCampaign.js');
   const { processSaasUsageBilling } = load('jobs/handlers/processSaasUsageBilling.js');
   if (DB_URL) {
     await Promise.all([SaasUsageEvent.init(), SaasBillingAccount.init(), SaasTransaction.init()]);
@@ -257,6 +273,57 @@ async function main() {
       assert.deepStrictEqual([sends, (await now()).status], [1, 'failed']);
     });
   }
+
+  await check('after a start, only newsletters that were being sent before it are marked as cut off', async (shop) => {
+    const old = {};
+    for (const status of ['sending', 'draft', 'scheduled', 'sent', 'failed']) old[status] = await campaign(shop, status);
+    await wait(5);
+    const startedAt = new Date();
+    await wait(5);
+    const newer = await campaign(shop, 'sending');
+    assert.strictEqual(await markInterruptedCampaigns(startedAt), 1);
+    const cut = await old.sending.now();
+    assert.deepStrictEqual([cut.status, cut.lastSendError, wasInterrupted(cut)], ['failed', INTERRUPTED_MESSAGE, true]);
+    assert.strictEqual(cut.agendaJobId, 'j1', 'Send Now needs it to cancel a waiting job');
+    for (const status of ['draft', 'scheduled', 'sent', 'failed']) {
+      const draft = await old[status].now();
+      assert.deepStrictEqual([draft.status, wasInterrupted(draft)], [status, false]);
+    }
+    assert.strictEqual((await newer.now()).status, 'sending');
+    assert.strictEqual(sends, 0);
+    await processNewsletterCampaign(newer.job, { sendNow: true });
+  });
+
+  await check('a crashed job that comes back after that still does not send it, but Send Now does', async (shop) => {
+    const { job, now } = await campaign(shop, 'sending');
+    await wait(5);
+    await markInterruptedCampaigns(new Date());
+    await processNewsletterCampaign(job);
+    assert.deepStrictEqual([sends, wasInterrupted(await now())], [0, true]);
+    await processNewsletterCampaign(job, { sendNow: true });
+    assert.deepStrictEqual([sends, (await now()).status, wasInterrupted(await now())], [1, 'sent', false]);
+  });
+
+  await check('a newsletter this server is sending is left alone', async (shop) => {
+    const { job, now } = await campaign(shop, 'scheduled');
+    onSend = async () => {
+      await wait(5);
+      assert.strictEqual(await markInterruptedCampaigns(new Date()), 0);
+      assert.strictEqual((await now()).status, 'sending');
+    };
+    await processNewsletterCampaign(job);
+    assert.deepStrictEqual([sends, (await now()).status], [1, 'sent']);
+  });
+
+  await check('the check after a start runs by itself, after a wait', async (shop) => {
+    const { now } = await campaign(shop, 'sending');
+    await wait(5);
+    markInterruptedCampaignsAfterStart({ waitMs: 60 });
+    await wait(20);
+    assert.strictEqual((await now()).status, 'sending');
+    await wait(150);
+    assert.strictEqual((await now()).status, 'failed');
+  });
 
   // ---- charges
   const account = async (clientID, included = 3, purchased = 100) => {
