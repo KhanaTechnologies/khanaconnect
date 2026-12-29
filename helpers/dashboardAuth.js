@@ -62,7 +62,7 @@ function createDashboardAuth(moduleKey = null) {
 
       // Khana's own Client ID + password login has no team member row, so teamAuth resolves it like a
       // storefront token. For the email modules, treat it as the admin it is (requireAdmin's check).
-      if (emailOnly && !session.member && decoded.loginType === 'platform_admin' && (await resolvePlatformAdmin(decoded))) {
+      if (emailOnly && !session.member && decoded.loginType === 'platform_admin' && (await resolvePlatformAdmin(decoded, session))) {
         req.teamSession = { ...session, platformAdmin: true, isApiToken: false };
         return next();
       }

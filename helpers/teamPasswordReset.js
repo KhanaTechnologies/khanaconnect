@@ -228,7 +228,7 @@ async function requestTeamPasswordReset({ clientID, email }) {
 
 async function completeLegacyTeamPasswordReset({ client, password }) {
   const normalizedEmail = normalizeTeamEmail(client.teamLegacyResetEmail);
-  const passwordHash = bcrypt.hashSync(String(password), 10);
+  const passwordHash = await bcrypt.hash(String(password), 10);
 
   const member = await ensureOwnerMember(client, normalizedEmail, passwordHash);
   member.passwordHash = passwordHash;
@@ -263,7 +263,7 @@ async function completeTeamPasswordReset({ token, password }) {
   }).select('+passwordHash +resetPasswordToken +resetPasswordExpires');
 
   if (member) {
-    const passwordHash = bcrypt.hashSync(String(password), 10);
+    const passwordHash = await bcrypt.hash(String(password), 10);
     member.passwordHash = passwordHash;
     member.resetPasswordToken = null;
     member.resetPasswordExpires = null;

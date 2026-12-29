@@ -1,6 +1,6 @@
 const TrackingEvent = require('../../models/TrackingEvent');
 const Client = require('../../models/client');
-const { decrypt } = require('../../helpers/encryption');
+const { clientWithMetaSettings } = require('../../helpers/metaAdsSettings');
 
 async function processEventBatch({ events, clientId }) {
   if (!events || !events.length) {
@@ -17,36 +17,7 @@ async function processEventBatch({ events, clientId }) {
     throw new Error(`No client found for clientID ${clientId}`);
   }
 
-  const raw = clientDoc.toObject();
-  const client = { ...raw };
-
-  if (raw.metaAds) {
-    client.metaAds = { ...raw.metaAds };
-
-    if (raw.metaAds.pixelId && raw.metaAds.pixelId.includes(':')) {
-      try {
-        client.metaAds.pixelId = decrypt(raw.metaAds.pixelId);
-      } catch (e) {
-        console.error('Failed to decrypt pixelId:', e.message);
-      }
-    }
-
-    if (raw.metaAds.accessToken && raw.metaAds.accessToken.includes(':')) {
-      try {
-        client.metaAds.accessToken = decrypt(raw.metaAds.accessToken);
-      } catch (e) {
-        console.error('Failed to decrypt accessToken:', e.message);
-      }
-    }
-
-    if (raw.metaAds.testEventCode && raw.metaAds.testEventCode.includes(':')) {
-      try {
-        client.metaAds.testEventCode = decrypt(raw.metaAds.testEventCode);
-      } catch (e) {
-        console.error('Failed to decrypt testEventCode:', e.message);
-      }
-    }
-  }
+  const client = clientWithMetaSettings(clientDoc);
 
   if (!client.metaAds?.enabled) {
     console.log(`Meta not enabled for client ${clientId}`);
@@ -105,6 +76,7 @@ async function sendToMeta(events, client) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(requestBody),
+    signal: AbortSignal.timeout(20000),
   });
 
   const data = await response.json();

@@ -39,7 +39,7 @@ function requireSelfOrAdmin(paramName = 'clientId') {
         return res.status(401).json({ success: false, error: 'Invalid or expired session' });
       }
 
-      const isAdmin = !!(await resolvePlatformAdmin(decoded));
+      const isAdmin = !!(await resolvePlatformAdmin(decoded, session));
       if (!isAdmin && String(decoded.clientID) !== targetClientId) {
         return res.status(403).json({
           success: false,

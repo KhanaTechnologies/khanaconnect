@@ -8,6 +8,7 @@ const Product = require('../models/product');
 const Campaign = require('../models/Campaign');
 const PreorderPledge = require('../models/PreorderPledge');
 const { wrapRoute } = require('../helpers/failureEmail');
+const { ownedUpdate } = require('../helpers/safeUpdate');
 const { verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { createDashboardAuth } = require('../helpers/dashboardAuth');
 const { mergeRevenueSettings, DEFAULT_REVENUE_SETTINGS } = require('../helpers/revenueDefaults');
@@ -18,6 +19,7 @@ const {
   getInventoryOpportunities,
   getBookingOpportunities,
   resolveSegmentCustomers,
+  countSegmentCustomers,
   getSocialProofFeed,
 } = require('../helpers/revenueCommandCenter');
 const { sendCartReminderEmail } = require('../utils/cartReminderEmail');
@@ -422,13 +424,10 @@ router.get('/booking-opportunities', authenticateClient, wrapRoute(async (req, r
 router.get('/segments', authenticateClient, wrapRoute(async (req, res) => {
   const segments = await CustomerSegment.find({ clientID: req.clientId }).sort({ updatedAt: -1 });
   const withCounts = await Promise.all(
-    segments.map(async (s) => {
-      const members = await resolveSegmentCustomers(req.clientId, s);
-      return {
-        ...s.toObject(),
-        memberCount: members.length,
-      };
-    })
+    segments.map(async (s) => ({
+      ...s.toObject(),
+      memberCount: await countSegmentCustomers(req.clientId, s),
+    }))
   );
   res.json({ success: true, segments: withCounts });
 }));
@@ -522,7 +521,7 @@ router.post('/bundles', authenticateClient, wrapRoute(async (req, res) => {
 router.put('/bundles/:id', authenticateClient, wrapRoute(async (req, res) => {
   const bundle = await ProductBundle.findOneAndUpdate(
     { _id: req.params.id, clientID: req.clientId },
-    { $set: req.body },
+    { $set: ownedUpdate(req.body) },
     { returnDocument: 'after', runValidators: true }
   );
   if (!bundle) return res.status(404).json({ error: 'Bundle not found' });

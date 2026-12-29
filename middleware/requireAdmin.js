@@ -9,13 +9,15 @@ const { resolveSessionFromToken } = require('../helpers/teamAuth');
  * Storefront API tokens, shopper / B2B tokens and OAuth state tokens of the admin
  * client share its clientID, so checking Client.role alone is not enough.
  * Mirrors platformAdminSession in helpers/teamLogin.js (what the dashboard shows as admin).
+ * @param {object} decoded the verified token
+ * @param {object|null} [known] its session, when the caller has already looked it up
  * @returns {Promise<import('mongoose').Document|null>} the admin client, or null
  */
-async function resolvePlatformAdmin(decoded) {
+async function resolvePlatformAdmin(decoded, known) {
   if (!decoded?.clientID) return null;
   if (decoded.customerID || decoded.buyerId || decoded.purpose) return null;
 
-  const session = await resolveSessionFromToken(decoded);
+  const session = known === undefined ? await resolveSessionFromToken(decoded) : known;
   if (!session || session.client.role !== 'admin') return null;
 
   if (session.platformAdmin) return session.client; // owner team member

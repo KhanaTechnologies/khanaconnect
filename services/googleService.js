@@ -137,11 +137,12 @@ class GoogleService {
         client_secret: clientSecret,
         refresh_token: refreshToken,
         grant_type: 'refresh_token'
-      });
+      }, { timeout: this.timeout });
 
       return response.data.access_token;
     } catch (error) {
-      console.error('Failed to refresh Google access token:', error);
+      // Not the error itself: it carries the request, with the client secret in it.
+      console.error('Failed to refresh Google access token:', error.response?.status || '', error.message);
       throw new Error('Failed to refresh Google access token');
     }
   }

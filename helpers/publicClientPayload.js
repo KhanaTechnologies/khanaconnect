@@ -34,6 +34,24 @@ function payfastPassphraseAccess(session, env = process.env) {
   return { include: false, legacy: false };
 }
 
+/** Shown instead of a stored secret. A form that sends it back means "keep what is there". */
+const SECRET_IS_SET = '[set]';
+/** Connections to other companies: each holds ids that may be shown and tokens that may not. */
+const CONNECTION_GROUPS = ['metaAds', 'googleAds', 'tiktokAds', 'pinterestAds', 'analyticsConfig'];
+const SECRET_NAME = /(token|secret|apikey|password)$/i;
+
+/** Copy of a settings object with every token, key and secret replaced by '[set]' or ''. */
+function maskSecrets(value) {
+  if (Array.isArray(value)) return value.map(maskSecrets);
+  if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, inner]) => [
+      key,
+      SECRET_NAME.test(key) ? (inner ? SECRET_IS_SET : '') : maskSecrets(inner),
+    ])
+  );
+}
+
 /**
  * Strip credentials that must never leave the API.
  * PayFast merchant_key stays (it is posted to PayFast in the open checkout form anyway).
@@ -50,37 +68,18 @@ function stripClientSecrets(clientObj, options = {}) {
   delete out.businessEmailPassword;
   if (!options.includePayfastPassphrase) delete out.passphrase;
 
-  if (out.metaAds && typeof out.metaAds === 'object') {
-    out.metaAds = { ...out.metaAds, accessToken: out.metaAds.accessToken ? '[set]' : '' };
-  }
-  if (out.googleAds && typeof out.googleAds === 'object') {
-    out.googleAds = {
-      ...out.googleAds,
-      apiKey: out.googleAds.apiKey ? '[set]' : '',
-      developerToken: out.googleAds.developerToken ? '[set]' : '',
-      clientSecret: out.googleAds.clientSecret ? '[set]' : '',
-      refreshToken: out.googleAds.refreshToken ? '[set]' : '',
-    };
-  }
-  if (out.tiktokAds && typeof out.tiktokAds === 'object') {
-    out.tiktokAds = {
-      ...out.tiktokAds,
-      accessToken: out.tiktokAds.accessToken ? '[set]' : '',
-    };
-  }
-  if (out.pinterestAds && typeof out.pinterestAds === 'object') {
-    out.pinterestAds = {
-      ...out.pinterestAds,
-      accessToken: out.pinterestAds.accessToken ? '[set]' : '',
-    };
-  }
-  if (out.analyticsConfig?.googleAnalytics) {
-    const ga = { ...out.analyticsConfig.googleAnalytics };
-    if (ga.apiSecret) ga.apiSecret = '[set]';
-    out.analyticsConfig = { ...out.analyticsConfig, googleAnalytics: ga };
+  for (const group of CONNECTION_GROUPS) {
+    if (out[group]) out[group] = maskSecrets(out[group]);
   }
 
   return out;
 }
 
-module.exports = { publicClientPayload, stripClientSecrets, payfastPassphraseAccess };
+module.exports = {
+  publicClientPayload,
+  stripClientSecrets,
+  payfastPassphraseAccess,
+  maskSecrets,
+  SECRET_IS_SET,
+  CONNECTION_GROUPS,
+};

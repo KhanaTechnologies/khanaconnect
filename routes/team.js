@@ -125,7 +125,7 @@ router.use(requireTeamSession());
  */
 router.use(wrapRoute(async (req, _res, next) => {
   const session = req.teamSession;
-  if (!session.member && req.user?.loginType === 'platform_admin' && (await resolvePlatformAdmin(req.user))) {
+  if (!session.member && req.user?.loginType === 'platform_admin' && (await resolvePlatformAdmin(req.user, session))) {
     req.teamSession = { ...session, platformAdmin: true, canManageTeam: true, isApiToken: false };
   }
   next();
@@ -267,7 +267,7 @@ router.put('/me/login-email', wrapRoute(async (req, res) => {
     return res.status(404).json({ error: 'Team member not found' });
   }
 
-  if (!bcrypt.compareSync(String(currentPassword), member.passwordHash)) {
+  if (!(await bcrypt.compare(String(currentPassword), member.passwordHash))) {
     return res.status(400).json({ error: 'Current password is incorrect' });
   }
 
@@ -440,7 +440,7 @@ router.post('/members', requireTeamManager(), wrapRoute(async (req, res) => {
     email: normalizedEmail,
     firstName: firstName || '',
     lastName: lastName || '',
-    passwordHash: bcrypt.hashSync(password, 10),
+    passwordHash: await bcrypt.hash(password, 10),
     orgRole: ['admin', 'manager', 'member'].includes(orgRole) ? orgRole : 'member',
     permissions: memberPermissions,
     status: 'active',
@@ -495,7 +495,7 @@ router.put('/members/:id', requireTeamManager(), wrapRoute(async (req, res) => {
   }
 
   if (password && String(password).length >= 6) {
-    member.passwordHash = bcrypt.hashSync(password, 10);
+    member.passwordHash = await bcrypt.hash(password, 10);
   }
 
   await member.save();

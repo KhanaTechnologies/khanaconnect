@@ -353,7 +353,7 @@ router.post('/buyers', authenticateB2B, wrapRoute(async (req, res) => {
   const tier = await B2BTier.findOne({ _id: tierId, clientID: req.clientId, active: true });
   if (!tier) return res.status(400).json({ error: 'Invalid tier' });
 
-  const tempPassword = password || `Khana-${Math.random().toString(36).slice(2, 10)}`;
+  const tempPassword = password || `Khana-${crypto.randomBytes(9).toString('base64url')}`;
   const passwordHash = await bcrypt.hash(tempPassword, 10);
 
   const buyer = await B2BBuyer.create({

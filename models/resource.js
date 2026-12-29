@@ -104,85 +104,59 @@ resourceSchema.index({ clientID: 1, type: 1 });
 resourceSchema.index({ clientID: 1, roomType: 1 });
 resourceSchema.index({ clientID: 1, tags: 1 });
 
-// Virtual for checking if resource is available at a given time
-resourceSchema.methods.isAvailable = async function(date, startTime, duration) {
-    const startDateTime = new Date(`${date}T${startTime}`);
-    const endDateTime = new Date(startDateTime.getTime() + duration * 60000);
-    
-    // Check if resource is active
-    if (!this.isActive) return false;
-    
-    // Check maintenance schedule
-    const duringMaintenance = this.maintenanceSchedule.some(maintenance => {
-        return startDateTime < maintenance.end && endDateTime > maintenance.start;
-    });
-    
-    if (duringMaintenance) return false;
-    
-    // Check operating hours
-    const dayOfWeek = startDateTime.toLocaleDateString('en-US', { weekday: 'long' });
-    const operatingHour = this.operatingHours.get(dayOfWeek);
-    
-    if (operatingHour && operatingHour.closed) return false;
-    
-    if (operatingHour && operatingHour.start && operatingHour.end) {
-        const [openHour, openMinute] = operatingHour.start.split(':').map(Number);
-        const [closeHour, closeMinute] = operatingHour.end.split(':').map(Number);
-        
-        const openTime = new Date(startDateTime);
-        openTime.setHours(openHour, openMinute, 0, 0);
-        
-        const closeTime = new Date(startDateTime);
-        closeTime.setHours(closeHour, closeMinute, 0, 0);
-        
-        if (startDateTime < openTime || endDateTime > closeTime) {
-            return false;
-        }
-    }
-    
-    // Check existing bookings
-    const Booking = mongoose.model('Booking');
-    const conflictingBookings = await Booking.find({
+const timeOn = (day, time) => {
+    const [hours, minutes] = String(time || '0:0').split(':').map(Number);
+    const at = new Date(day);
+    at.setHours(hours || 0, minutes || 0, 0, 0);
+    return at;
+};
+
+/** What already takes this resource on a day: [{ start, end }]. */
+resourceSchema.methods.busyOn = async function(day) {
+    const dayStart = timeOn(day, '00:00');
+    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+    const bookings = await mongoose.model('Booking').find({
         resourceId: this._id,
         status: { $in: ['scheduled', 'confirmed', 'checked-in'] },
         $or: [
-            // Booking overlaps with start of requested time
-            {
-                $or: [
-                    { date: { $lte: startDateTime } },
-                    { 'accommodation.checkIn': { $lte: startDateTime } }
-                ],
-                $or: [
-                    { endTime: { $gt: startDateTime } },
-                    { 'accommodation.checkOut': { $gt: startDateTime } }
-                ]
-            },
-            // Booking overlaps with end of requested time
-            {
-                $or: [
-                    { date: { $lt: endDateTime } },
-                    { 'accommodation.checkIn': { $lt: endDateTime } }
-                ],
-                $or: [
-                    { endTime: { $gte: endDateTime } },
-                    { 'accommodation.checkOut': { $gte: endDateTime } }
-                ]
-            },
-            // Requested time completely contains a booking
-            {
-                $or: [
-                    { date: { $gte: startDateTime } },
-                    { 'accommodation.checkIn': { $gte: startDateTime } }
-                ],
-                $or: [
-                    { endTime: { $lte: endDateTime } },
-                    { 'accommodation.checkOut': { $lte: endDateTime } }
-                ]
-            }
+            { bookingType: { $ne: 'accommodation' }, date: { $gte: dayStart, $lt: dayEnd } },
+            { 'accommodation.checkIn': { $lt: dayEnd }, 'accommodation.checkOut': { $gt: dayStart } }
         ]
+    }).select('date time endTime duration bookingType accommodation').lean();
+
+    return bookings.flatMap((booking) => {
+        const ranges = [];
+        if (booking.bookingType !== 'accommodation' && booking.time) {
+            const start = timeOn(booking.date, booking.time);
+            const end = booking.endTime
+                ? timeOn(booking.date, booking.endTime)
+                : new Date(start.getTime() + (Number(booking.duration) || 60) * 60000);
+            ranges.push({ start, end });
+        }
+        if (booking.accommodation?.checkIn && booking.accommodation?.checkOut) {
+            ranges.push({ start: booking.accommodation.checkIn, end: booking.accommodation.checkOut });
+        }
+        return ranges;
     });
-    
-    return conflictingBookings.length === 0;
+};
+
+/** Open, not in maintenance and not booked. Give `busy` (from busyOn) when checking many times on one day. */
+resourceSchema.methods.isAvailable = async function(date, startTime, duration, busy) {
+    if (!this.isActive) return false;
+
+    const start = new Date(`${date}T${startTime}`);
+    const end = new Date(start.getTime() + duration * 60000);
+    const overlaps = (range) => start < range.end && end > range.start;
+
+    if (this.maintenanceSchedule.some(overlaps)) return false;
+
+    const hours = this.operatingHours.get(start.toLocaleDateString('en-US', { weekday: 'long' }));
+    if (hours?.closed) return false;
+    if (hours?.start && hours?.end && (start < timeOn(start, hours.start) || end > timeOn(start, hours.end))) {
+        return false;
+    }
+
+    return !(busy || (await this.busyOn(start))).some(overlaps);
 };
 
 // Method to get room rate for specific dates

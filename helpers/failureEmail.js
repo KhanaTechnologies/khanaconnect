@@ -60,13 +60,7 @@ function safeStringify(obj, fallback = '') {
   }
 }
 
-function escapeHtml(value) {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const { escapeHtml } = require('./escapeHtml');
 
 // Never email credentials: request headers / bodies of login, reset and payment routes carry them.
 const SENSITIVE_HEADER_RE = /^(authorization|cookie|set-cookie|x-admin-api-key|x-webhook-secret|x-order-webhook-secret|x-booking-webhook-secret|x-hub-signature(-256)?)$/i;
@@ -235,6 +229,7 @@ function handleInternalErrorBody(req, res, body) {
   return safe;
 }
 
+/** Remembers what a route answered, for the alert email. Only a reference: most answers are never looked at. */
 function captureResponseMiddleware(req, res, next) {
   const originalJson = res.json.bind(res);
   const originalSend = res.send.bind(res);
@@ -247,26 +242,28 @@ function captureResponseMiddleware(req, res, next) {
   };
 
   res.send = function (body) {
-    try {
-      if (Buffer.isBuffer(body)) sentBody = body.toString('utf8');
-      else if (typeof body === 'string') sentBody = body;
-      else sentBody = JSON.parse(JSON.stringify(body));
-    } catch {
-      sentBody = String(body);
-    }
+    sentBody = body;
     return originalSend(body);
   };
 
-  res.__getCapturedBody = () => sentBody;
+  res.__getCapturedBody = () => (Buffer.isBuffer(sentBody) ? sentBody.toString('utf8') : sentBody);
   next();
 }
+
+/** The status to answer with. A value of the wrong kind (an id that is no id) is the caller's mistake. */
+function statusOf(err) {
+  if (Number(err?.status) >= 400) return err.status;
+  return err?.name === 'CastError' ? 400 : 500;
+}
+
+const messageOf = (err) => (err?.name === 'CastError' ? `Invalid value for ${err.path}` : err?.message || 'Error');
 
 function wrapRoute(handler) {
   return async function (req, res, next) {
     try {
       await handler(req, res, next);
     } catch (err) {
-      const status = err && err.status && Number(err.status) >= 400 ? err.status : 500;
+      const status = statusOf(err);
       // 4xx errors thrown on purpose (bad input, not found) are the caller's mistake, not an incident.
       if (status >= 500) {
         try {
@@ -288,7 +285,7 @@ function wrapRoute(handler) {
         message:
           status === 500
             ? 'Internal Server Error'
-            : err.message || 'Error',
+            : messageOf(err),
         ...(status === 500 ? { reference: req.errorReference } : {}),
         ...(status === 503 ? { retryable: true } : {}),
         // Machine-readable reason for 4xx errors the dashboard can act on (e.g. WHATSAPP_STATUS_UNAVAILABLE).
@@ -315,7 +312,7 @@ async function globalErrorHandler(err, req, res, next) {
       });
     }
 
-    const status = err && err.status && Number(err.status) >= 400 ? err.status : 500;
+    const status = statusOf(err);
 
     // Malformed JSON, oversized bodies, blocked CORS origins etc. are client errors: answer, don't email.
     if (status >= 500) {
@@ -331,7 +328,7 @@ async function globalErrorHandler(err, req, res, next) {
     }
     res.status(status).json({
       success: false,
-      message: status === 500 ? 'Internal Server Error' : err.message || 'Error',
+      message: status === 500 ? 'Internal Server Error' : messageOf(err),
       ...(status === 500 ? { reference: req.errorReference } : {}),
     });
   } catch (e) {

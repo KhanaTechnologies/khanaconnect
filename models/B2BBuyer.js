@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { encrypt, decrypt } = require('../helpers/encryption');
+const { emailLookupPlugin } = require('../helpers/emailLookup');
 
 const encryptedString = {
   type: String,
@@ -88,5 +89,7 @@ b2bBuyerSchema.set('toJSON', {
     return ret;
   },
 });
+
+b2bBuyerSchema.plugin(emailLookupPlugin, { path: 'email' });
 
 module.exports = mongoose.model('B2BBuyer', b2bBuyerSchema);

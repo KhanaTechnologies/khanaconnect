@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Schema = mongoose.Schema;
 const { encrypt, decrypt } = require('../helpers/encryption');
+const { emailLookupPlugin } = require('../helpers/emailLookup');
 
 // Create a custom setter/getter for encrypted fields
 const encryptedString = {
@@ -159,6 +160,8 @@ customerSchema.set('toJSON', {
     return ret;
   }
 });
+
+customerSchema.plugin(emailLookupPlugin, { path: 'emailAddress' });
 
 const Customer = mongoose.model('Customer', customerSchema);
 module.exports = Customer;

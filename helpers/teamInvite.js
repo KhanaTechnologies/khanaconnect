@@ -18,7 +18,7 @@ function httpError(status, message) {
 }
 
 function unusablePasswordHash() {
-  return bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+  return bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
 }
 
 async function sendInviteEmail({ client, member, inviteUrl }) {
@@ -96,7 +96,7 @@ async function issueTeamInvite({
     email: normalizedEmail,
     firstName: firstName || '',
     lastName: lastName || '',
-    passwordHash: unusablePasswordHash(),
+    passwordHash: await unusablePasswordHash(),
     orgRole: ['admin', 'manager', 'member'].includes(orgRole) ? orgRole : 'member',
     permissions: memberPermissions,
     status: 'invited',
@@ -194,7 +194,7 @@ async function completeTeamInvite({ token, password }) {
     throw httpError(400, 'Invalid or expired invite link');
   }
 
-  member.passwordHash = bcrypt.hashSync(String(password), 10);
+  member.passwordHash = await bcrypt.hash(String(password), 10);
   member.status = 'active';
   member.inviteToken = null;
   member.inviteExpires = null;

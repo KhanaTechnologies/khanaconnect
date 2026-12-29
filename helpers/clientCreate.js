@@ -6,6 +6,7 @@ const Client = require('../models/client');
 const { getJwtSecret } = require('./jwtSecret');
 const { defaultPaidUntilForNewClient, applyGracePeriod, DEFAULT_GRACE_DAYS } = require('./clientSubscription');
 const { applyLegalAcceptanceFromRequest, emptyLegalAcceptance } = require('./legalAcceptance');
+const { stripClientSecrets } = require('./publicClientPayload');
 
 function generateToken(client) {
   const secret = getJwtSecret();
@@ -187,7 +188,7 @@ async function createClientRecord(body, extras = {}) {
   const canUrl = (cancel_url || retUrl).replace(/\/$/, '');
   const notUrl = (notify_url || retUrl).replace(/\/$/, '');
 
-  const hashedPassword = bcrypt.hashSync(loginPassword, 10);
+  const hashedPassword = await bcrypt.hash(loginPassword, 10);
   const apiToken = generateToken({
     clientID,
     companyName,
@@ -221,8 +222,7 @@ async function createClientRecord(body, extras = {}) {
   });
 
   const savedClient = await newClient.save();
-  const clientResponse = savedClient.toObject();
-  delete clientResponse.password;
+  const clientResponse = stripClientSecrets(savedClient.toObject(), { includePayfastPassphrase: true });
 
   return { client: clientResponse, token: apiToken };
 }

@@ -51,7 +51,6 @@ function clientCanSendMail(client) {
 // GET: Get all bookings with filters
 router.get('/', validateClient, wrapRoute(async (req, res) => {
     const clientId = req.clientId;
-    const client = await Client.findOne({ clientID: req.clientId });
     const { date, status, assignedTo, startDate, endDate } = req.query;
     
     let filter = { clientID: clientId };
@@ -1313,8 +1312,8 @@ router.get('/availability/advanced-check', validateClient, wrapRoute(async (req,
 async function generateResourceTimeSlots(date, resource, duration) {
     const slots = [];
     const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'long' });
-    const operatingHours = resource.operatingHours[dayOfWeek];
-    
+    const operatingHours = resource.operatingHours.get(dayOfWeek);
+
     // Skip if closed
     if (operatingHours && operatingHours.closed) return slots;
     
@@ -1324,13 +1323,8 @@ async function generateResourceTimeSlots(date, resource, duration) {
     const endHour = operatingHours && operatingHours.end ? 
         parseInt(operatingHours.end.split(':')[0]) : 17;
     
-    // Get existing bookings for this resource
-    const existingBookings = await Booking.find({
-        resourceId: resource._id,
-        date: date,
-        status: { $in: ['scheduled', 'confirmed'] }
-    });
-    
+    const busy = await resource.busyOn(date); // one read for the whole day
+
     // Generate slots
     for (let hour = startHour; hour < endHour; hour++) {
         for (let minute = 0; minute < 60; minute += 30) {
@@ -1343,7 +1337,8 @@ async function generateResourceTimeSlots(date, resource, duration) {
             const isAvailable = await resource.isAvailable(
                 date.toISOString().split('T')[0], 
                 slotTime, 
-                duration
+                duration,
+                busy
             );
             
             if (isAvailable) {
@@ -1362,58 +1357,6 @@ async function generateResourceTimeSlots(date, resource, duration) {
 
 
 
-
-// Add this to your booking routes
-router.get('/debug/all-bookings', validateClient, wrapRoute(async (req, res) => {
-    const now = new Date();
-    const fortyEightHoursFromNow = new Date(now.getTime() + 48 * 60 * 60 * 1000);
-    
-    console.log('=== DEBUG: Checking ALL bookings in system ===');
-    console.log('Current time:', now.toISOString());
-    console.log('Search range:', fortyEightHoursFromNow.toISOString());
-    
-    const allBookings = await Booking.find({
-        clientID: req.clientId,
-        $or: [
-            { date: { $gte: now } },
-            { 'accommodation.checkIn': { $gte: now } }
-        ]
-    }).sort({ date: 1 });
-    
-    console.log(`Total future bookings found: ${allBookings.length}`);
-    
-    const debugBookings = allBookings.map(booking => {
-        const bookingDate = new Date(booking.date);
-        const [hours, minutes] = booking.time ? booking.time.split(':').map(Number) : [0, 0];
-        bookingDate.setHours(hours, minutes, 0, 0);
-        
-        const hoursUntil = booking.time ? 
-            ((bookingDate.getTime() - now.getTime()) / (1000 * 60 * 60)).toFixed(1) : 
-            'N/A';
-            
-        return {
-            id: booking._id.toString(),
-            customer: booking.customerName,
-            type: booking.bookingType,
-            date: booking.date,
-            time: booking.time,
-            status: booking.status,
-            checkIn: booking.accommodation?.checkIn,
-            checkOut: booking.accommodation?.checkOut,
-            hoursUntil: hoursUntil,
-            reminders: booking.reminders ? booking.reminders.length : 0,
-            sentReminders: booking.reminders ? booking.reminders.filter(r => r.sent).length : 0
-        };
-    });
-    
-    console.log('All future bookings:', JSON.stringify(debugBookings, null, 2));
-    
-    res.json({
-        currentTime: now.toISOString(),
-        bookings: debugBookings,
-        total: allBookings.length
-    });
-}));
 
 // Weekly recurrence (thin): create N weekly copies from a template body
 router.post('/recurring', validateClient, wrapRoute(async (req, res) => {

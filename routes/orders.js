@@ -662,7 +662,10 @@ router.get('/analytics/customer/:customerId', authenticateToken, wrapRoute(async
         const customer = await Customer.findOne({ _id: req.params.customerId, clientID: req.clientId });
         if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
-        const orders = await Order.find({ customer: req.params.customerId, clientID: req.clientId });
+        const orders = await Order.find({ customer: req.params.customerId, clientID: req.clientId })
+            .select('finalPrice status dateOrdered')
+            .sort({ dateOrdered: -1 })
+            .lean();
         
         const analytics = {
             totalOrders: orders.length,
@@ -690,8 +693,14 @@ router.get('/analytics/sales', authenticateToken, wrapRoute(async (req, res) => 
     try {
         const { period = 'monthly' } = req.query; // weekly, monthly, yearly
         
-        const orders = await Order.find({ clientID: req.clientId, paid: true });
-        const salesData = analyzeSalesData(orders, period);
+        const orders = await Order.find({
+            clientID: req.clientId,
+            paid: true,
+            dateOrdered: { $gte: periodStart(period) },
+        })
+            .select('finalPrice status dateOrdered orderItems')
+            .lean();
+        const salesData = await analyzeSalesData(orders, period);
 
         res.json({ success: true, period, salesData });
     } catch (error) {
@@ -705,7 +714,7 @@ router.get('/analytics/sales', authenticateToken, wrapRoute(async (req, res) => 
 function calculateOrderFrequency(orders) {
     if (orders.length < 2) return 'Not enough data';
     
-    const sortedOrders = orders.sort((a, b) => new Date(a.dateOrdered) - new Date(b.dateOrdered));
+    const sortedOrders = [...orders].sort((a, b) => new Date(a.dateOrdered) - new Date(b.dateOrdered));
     let totalDays = 0;
     
     for (let i = 1; i < sortedOrders.length; i++) {
@@ -733,33 +742,24 @@ function getCustomerFavoriteCategories(customer) {
         .map(([category, count]) => ({ category, count }));
 }
 
-function analyzeSalesData(orders, period) {
-    const now = new Date();
-    let startDate;
-    
-    switch (period) {
-        case 'weekly':
-            startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-            break;
-        case 'monthly':
-            startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-            break;
-        case 'yearly':
-            startDate = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
-            break;
-        default:
-            startDate = new Date(0); // All time
-    }
+const PERIOD_DAYS = { weekly: 7, monthly: 30, yearly: 365 };
 
-    const filteredOrders = orders.filter(order => order.dateOrdered >= startDate);
-    
+/** From when a report counts; an unknown period means all time. */
+function periodStart(period) {
+    const days = PERIOD_DAYS[period];
+    return days ? new Date(Date.now() - days * 24 * 60 * 60 * 1000) : new Date(0);
+}
+
+async function analyzeSalesData(orders, period) {
+    const totalRevenue = orders.reduce((sum, order) => sum + order.finalPrice, 0);
+
     return {
-        totalSales: filteredOrders.length,
-        totalRevenue: filteredOrders.reduce((sum, order) => sum + order.finalPrice, 0),
-        averageOrderValue: filteredOrders.length > 0 ? filteredOrders.reduce((sum, order) => sum + order.finalPrice, 0) / filteredOrders.length : 0,
-        ordersByStatus: getOrdersByStatus(filteredOrders),
-        revenueByPeriod: getRevenueByPeriod(filteredOrders, period),
-        topProducts: getTopProducts(filteredOrders)
+        totalSales: orders.length,
+        totalRevenue,
+        averageOrderValue: orders.length > 0 ? totalRevenue / orders.length : 0,
+        ordersByStatus: getOrdersByStatus(orders),
+        revenueByPeriod: getRevenueByPeriod(orders, period),
+        topProducts: await getTopProducts(orders)
     };
 }
 
@@ -792,32 +792,24 @@ function getRevenueByPeriod(orders, period) {
 }
 
 async function getTopProducts(orders) {
-    const productStats = {};
-    
-    for (const order of orders) {
-        const populatedOrder = await Order.findById(order._id).populate({
-            path: 'orderItems',
-            populate: { path: 'product', select: 'productName' }
-        });
-        
-        populatedOrder.orderItems.forEach(item => {
-            const productId = item.product._id.toString();
-            if (!productStats[productId]) {
-                productStats[productId] = {
-                    productId,
-                    productName: item.product.productName,
-                    quantity: 0,
-                    revenue: 0
-                };
-            }
-            productStats[productId].quantity += item.quantity;
-            productStats[productId].revenue += (item.variantPrice || item.product.price) * item.quantity;
-        });
+    const itemIds = orders.flatMap((order) => order.orderItems || []);
+    if (!itemIds.length) return [];
+
+    const items = await OrderItem.find({ _id: { $in: itemIds } })
+        .populate('product', 'productName price')
+        .lean();
+
+    const stats = new Map();
+    for (const { product, quantity, variantPrice } of items) {
+        if (!product) continue; // the product was deleted since
+        const productId = String(product._id);
+        const row = stats.get(productId) || { productId, productName: product.productName, quantity: 0, revenue: 0 };
+        row.quantity += quantity;
+        row.revenue += (variantPrice || product.price || 0) * quantity;
+        stats.set(productId, row);
     }
-    
-    return Object.values(productStats)
-        .sort((a, b) => b.revenue - a.revenue)
-        .slice(0, 10);
+
+    return [...stats.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 10);
 }
 
 module.exports = router;

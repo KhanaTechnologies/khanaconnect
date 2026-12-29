@@ -6,10 +6,8 @@
 const Customer = require('../models/customer');
 const { Order } = require('../models/order');
 const Booking = require('../models/booking');
+const { RECOVERY_WINDOW_MS, recoveredCarts } = require('./cartRecovery');
 
-const MS_DAY = 24 * 60 * 60 * 1000;
-/** An order counts as recovered if it was paid within this window after a cart reminder. */
-const RECOVERY_WINDOW_MS = 14 * MS_DAY;
 const COUNTED_BOOKING_STATUSES = ['confirmed', 'scheduled', 'completed', 'checked-in', 'checked-out'];
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -49,27 +47,7 @@ async function recoveredCartTotals(clientID, from, to) {
     .select('_id cartReminder.lastSent')
     .lean();
 
-  let count = 0;
-  let revenue = 0;
-  for (const c of reminded) {
-    const sentAt = new Date(c.cartReminder.lastSent);
-    const start = new Date(Math.max(sentAt.getTime(), from.getTime()));
-    const end = new Date(Math.min(sentAt.getTime() + RECOVERY_WINDOW_MS, to.getTime()));
-    if (end <= start) continue;
-    const orders = await Order.find({
-      clientID,
-      customer: c._id,
-      paid: true,
-      dateOrdered: { $gte: start, $lt: end },
-    })
-      .select('finalPrice totalPrice')
-      .lean();
-    const value = orders.reduce((s, o) => s + Number(o.finalPrice || o.totalPrice || 0), 0);
-    if (value > 0) {
-      count += 1;
-      revenue += value;
-    }
-  }
+  const { count, revenue } = await recoveredCarts(clientID, reminded, { from, to });
   return { count, revenue: round2(revenue), remindersSent: reminded.length };
 }
 

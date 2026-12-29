@@ -14,15 +14,29 @@ const { sendCartReminderEmail } = require('../utils/cartReminderEmail');
 const { wrapRoute } = require('../helpers/failureEmail');
 const { clientEmailBrandingPayload } = require('../helpers/clientEmailBranding');
 const { getJwtSecret, verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
-const { resolvePlatformAdmin } = require('../middleware/requireAdmin');
 const { resolveSessionFromToken } = require('../helpers/teamAuth');
 const router = express.Router();
 const { findCustomerByEmail, replaceCustomerCart } = require('../helpers/customerCart');
-const { encrypt, decrypt } = require('../helpers/encryption');
+const { ownedUpdate } = require('../helpers/safeUpdate');
 const {
   isClientSubscriptionActive,
   subscriptionBlockedResponse,
 } = require('../helpers/clientSubscription');
+
+/** Never changed through PUT /:id: sign-in secrets, and what the server counts itself. */
+const CUSTOMER_LOCKED_FIELDS = [
+  'passwordHash',
+  'emailHash',
+  'emailVerificationToken',
+  'emailVerificationExpires',
+  'resetPasswordToken',
+  'resetPasswordExpires',
+  'isVerified',
+  'totalOrders',
+  'totalSpent',
+  'customerSince',
+  'revenueLifecycle',
+];
 
 // Rate limiter for login attempts
 const loginLimiter = rateLimit({
@@ -126,29 +140,6 @@ async function requireStaffCustomerAccess(req, res, next) {
   return res.status(403).json({ error: 'Staff sign-in required' });
 }
 
-// Admin check middleware
-const requireAdmin = async (req, res, next) => {
-  try {
-    const token = req.headers.authorization?.split(' ')[1];
-    if (!token) return res.status(401).json({ error: 'Unauthorized' });
-
-    const { decoded } = verifyJwtWithAnySecret(jwt, token);
-
-    // Platform-admin sessions only: shopper / storefront tokens of the admin client must not pass.
-    if (!(await resolvePlatformAdmin(decoded))) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-
-    req.clientID = decoded.clientID;
-    next();
-  } catch (error) {
-    if (error && (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError')) {
-      return res.status(403).json({ error: 'Invalid token' });
-    }
-    next(error);
-  }
-};
-
 // Input validation middleware
 const validateCustomerInput = (req, res, next) => {
   const { customerFirstName, customerLastName, emailAddress, password } = req.body;
@@ -222,195 +213,6 @@ router.get('/wishlists', validatePaidStorefrontToken, wrapRoute(async (req, res)
 // CUSTOMER ENCRYPTION MIGRATION (Admin only)
 // --------------------
 
-/**
- * Migration endpoint to encrypt existing customer data
- * This should be run once when deploying encryption for the first time
- * Only accessible by admin users
- */
-router.post('/migrate/encrypt-existing-data', requireAdmin, wrapRoute(async (req, res) => {
-  try {
-    const customers = await Customer.find({ clientID: req.clientID });
-    const results = {
-      total: customers.length,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      details: []
-    };
-
-    for (const customer of customers) {
-      try {
-        let modified = false;
-        const customerResult = {
-          customerId: customer._id,
-          email: customer.emailAddress, // This will show decrypted in logs - be careful!
-          fields: []
-        };
-
-        // Check each field and encrypt if not already encrypted
-        if (customer.emailAddress && !customer.emailAddress.includes(':')) {
-          customer.emailAddress = customer.emailAddress; // Trigger setter
-          modified = true;
-          customerResult.fields.push('emailAddress');
-        }
-
-        if (customer.phoneNumber && customer.phoneNumber.toString && !customer.phoneNumber.toString().includes(':')) {
-          customer.phoneNumber = customer.phoneNumber; // Trigger setter
-          modified = true;
-          customerResult.fields.push('phoneNumber');
-        }
-
-        if (customer.address && !customer.address.includes(':')) {
-          customer.address = customer.address; // Trigger setter
-          modified = true;
-          customerResult.fields.push('address');
-        }
-
-        if (customer.city && !customer.city.includes(':')) {
-          customer.city = customer.city; // Trigger setter
-          modified = true;
-          customerResult.fields.push('city');
-        }
-
-        if (customer.postalCode && !customer.postalCode.includes(':')) {
-          customer.postalCode = customer.postalCode; // Trigger setter
-          modified = true;
-          customerResult.fields.push('postalCode');
-        }
-
-        // Save if modified
-        if (modified) {
-          await customer.save();
-          results.processed++;
-          customerResult.status = 'processed';
-          customerResult.fieldsEncrypted = customerResult.fields.length;
-        } else {
-          results.skipped++;
-          customerResult.status = 'skipped';
-          customerResult.fieldsEncrypted = 0;
-        }
-
-        results.details.push(customerResult);
-      } catch (customerError) {
-        results.failed++;
-        results.details.push({
-          customerId: customer._id,
-          email: customer.emailAddress,
-          status: 'failed',
-          error: customerError.message
-        });
-      }
-    }
-
-    res.json({
-      success: true,
-      message: 'Customer encryption migration completed',
-      results
-    });
-  } catch (error) {
-    console.error('Customer migration failed:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Migration failed',
-      details: error.message
-    });
-  }
-}));
-
-// --------------------
-// ENCRYPTION TESTING ENDPOINTS (Admin only)
-// --------------------
-
-// Test customer encryption (admin only)
-router.get('/debug/encryption-test/:customerId', requireAdmin, wrapRoute(async (req, res) => {
-  try {
-    // Get raw data (bypassing getters)
-    const customerRaw = await Customer.findOne({ 
-      _id: req.params.customerId, 
-      clientID: req.clientID 
-    }).lean();
-
-    // Get data with getters (automatically decrypted)
-    const customerDecrypted = await Customer.findOne({ 
-      _id: req.params.customerId, 
-      clientID: req.clientID 
-    });
-
-    if (!customerRaw) {
-      return res.status(404).json({ error: 'Customer not found' });
-    }
-
-    res.json({
-      success: true,
-      raw_data: {
-        emailAddress: customerRaw.emailAddress,
-        phoneNumber: customerRaw.phoneNumber,
-        address: customerRaw.address,
-        city: customerRaw.city,
-        postalCode: customerRaw.postalCode
-      },
-      decrypted_data: {
-        emailAddress: customerDecrypted.emailAddress,
-        phoneNumber: customerDecrypted.phoneNumber,
-        address: customerDecrypted.address,
-        city: customerDecrypted.city,
-        postalCode: customerDecrypted.postalCode
-      }
-    });
-  } catch (error) {
-    console.error('Encryption test failed:', error);
-    res.status(500).json({ error: 'Internal Server Error' });
-  }
-}));
-
-// Manual decrypt endpoint (admin only) - for debugging
-router.post('/debug/decrypt', requireAdmin, wrapRoute(async (req, res) => {
-  const { encryptedValue } = req.body;
-  
-  if (!encryptedValue) {
-    return res.status(400).json({ error: 'encryptedValue is required' });
-  }
-
-  try {
-    const decrypted = decrypt(encryptedValue);
-    res.json({
-      success: true,
-      encrypted: encryptedValue,
-      decrypted: decrypted
-    });
-  } catch (error) {
-    res.status(400).json({
-      success: false,
-      error: 'Decryption failed',
-      details: error.message
-    });
-  }
-}));
-
-// Manual encrypt endpoint (admin only) - for debugging
-router.post('/debug/encrypt', requireAdmin, wrapRoute(async (req, res) => {
-  const { value } = req.body;
-  
-  if (!value) {
-    return res.status(400).json({ error: 'value is required' });
-  }
-
-  try {
-    const encrypted = encrypt(value);
-    res.json({
-      success: true,
-      original: value,
-      encrypted: encrypted
-    });
-  } catch (error) {
-    res.status(400).json({
-      success: false,
-      error: 'Encryption failed',
-      details: error.message
-    });
-  }
-}));
-
 // --------------------
 // CART MANAGEMENT ROUTES
 // --------------------
@@ -426,7 +228,7 @@ router.post('/cart/sync-checkout', validatePaidStorefrontToken, wrapRoute(async 
     return res.status(400).json({ error: 'Cart items are required' });
   }
 
-  const normalizedEmail = normalizeEmailDomain(emailAddress.toLowerCase());
+  const normalizedEmail = normalizeEmailDomain(String(emailAddress).toLowerCase());
   let customer = await findCustomerByEmail(Customer, req.clientID, normalizedEmail);
 
   if (!customer) {
@@ -436,7 +238,7 @@ router.post('/cart/sync-checkout', validatePaidStorefrontToken, wrapRoute(async 
       customerLastName: customerLastName || '',
       emailAddress: normalizedEmail,
       phoneNumber: phoneNumber || '',
-      passwordHash: bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10),
+      passwordHash: await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10),
       isVerified: false,
       preferences: {
         notificationPreferences: {
@@ -452,9 +254,11 @@ router.post('/cart/sync-checkout', validatePaidStorefrontToken, wrapRoute(async 
       },
     });
   } else {
-    if (customerFirstName) customer.customerFirstName = customerFirstName;
-    if (customerLastName) customer.customerLastName = customerLastName;
-    if (phoneNumber) customer.phoneNumber = phoneNumber;
+    // Checkout only needs an email, so it may fill in a real account's details but not change them.
+    const mayChange = !customer.isVerified;
+    if (customerFirstName && (mayChange || !customer.customerFirstName)) customer.customerFirstName = customerFirstName;
+    if (customerLastName && (mayChange || !customer.customerLastName)) customer.customerLastName = customerLastName;
+    if (phoneNumber && (mayChange || !customer.phoneNumber)) customer.phoneNumber = phoneNumber;
     if (!customer.cartReminder?.isActive) {
       customer.cartReminder = customer.cartReminder || {};
       customer.cartReminder.isActive = true;
@@ -1005,12 +809,24 @@ router.get('/:id/analytics', validatePaidStorefrontToken, requireStaffOrSelfCust
 // CLIENT-WIDE ANALYTICS ROUTES
 // --------------------
 
+/** Customers as plain objects for the shop-wide reports: only the fields a report counts, no names or emails. */
+async function customersForReport(filter, fields) {
+  const customers = await Customer.find(filter).select(fields).lean();
+  return customers.map((c) => ({
+    ...c,
+    cart: c.cart || [],
+    orderHistory: (c.orderHistory || []).map((order) => ({ ...order, products: order.products || [] })),
+    totalOrders: c.totalOrders || 0,
+    totalSpent: c.totalSpent || 0,
+  }));
+}
+
 // GET CUSTOMER BEHAVIOR INSIGHTS
 router.get('/analytics/behavior', validatePaidStorefrontToken, requireStaffCustomerAccess, wrapRoute(async (req, res) => {
   try {
     const { period = 'monthly' } = req.query; // weekly, monthly, yearly
     
-    const customers = await Customer.find({ clientID: req.clientID });
+    const customers = await customersForReport({ clientID: req.clientID }, 'cart orderHistory totalOrders totalSpent lastActivity');
     const insights = generateCustomerBehaviorInsights(customers, period);
 
     res.json({ 
@@ -1029,7 +845,7 @@ router.get('/analytics/products/popular', validatePaidStorefrontToken, requireSt
   try {
     const { limit = 10, period = 'all' } = req.query;
     
-    const customers = await Customer.find({ clientID: req.clientID });
+    const customers = await customersForReport({ clientID: req.clientID }, 'cart orderHistory');
     const popularProducts = await analyzePopularProducts(customers, parseInt(limit), period);
 
     res.json({ 
@@ -1045,7 +861,7 @@ router.get('/analytics/products/popular', validatePaidStorefrontToken, requireSt
 // GET CUSTOMER PURCHASE PATTERNS
 router.get('/analytics/purchase-patterns', validatePaidStorefrontToken, requireStaffCustomerAccess, wrapRoute(async (req, res) => {
   try {
-    const customers = await Customer.find({ clientID: req.clientID });
+    const customers = await customersForReport({ clientID: req.clientID }, 'orderHistory totalOrders totalSpent');
     const patterns = analyzePurchasePatterns(customers);
 
     res.json({ 
@@ -1061,10 +877,10 @@ router.get('/analytics/purchase-patterns', validatePaidStorefrontToken, requireS
 // GET CART ABANDONMENT ANALYTICS
 router.get('/analytics/cart-abandonment', validatePaidStorefrontToken, requireStaffCustomerAccess, wrapRoute(async (req, res) => {
   try {
-    const customers = await Customer.find({ 
-      clientID: req.clientID,
-      'cart.0': { $exists: true } // Customers with items in cart
-    });
+    const customers = await customersForReport(
+      { clientID: req.clientID, 'cart.0': { $exists: true } }, // Customers with items in cart
+      'cart lastActivity totalOrders cartReminder'
+    );
 
     const abandonmentStats = analyzeCartAbandonment(customers);
 
@@ -1090,18 +906,9 @@ const registerCustomer = async (req, res) => {
     if (!client) return res.status(400).json({ error: 'Client not found' });
 
     // Normalize email domain during registration
-    const normalizedEmail = normalizeEmailDomain(req.body.emailAddress.toLowerCase());
+    const normalizedEmail = normalizeEmailDomain(String(req.body.emailAddress).toLowerCase());
 
-    // Since email is encrypted, we need to get all customers and compare
-    const customers = await Customer.find({ clientID: req.clientID });
-    let existingCustomer = null;
-    
-    for (const c of customers) {
-      if (c.emailAddress.toLowerCase() === normalizedEmail) {
-        existingCustomer = c;
-        break;
-      }
-    }
+    const existingCustomer = await findCustomerByEmail(Customer, req.clientID, normalizedEmail);
     
     if (existingCustomer) {
       return res.status(409).json({ error: 'Customer with this email already exists' });
@@ -1113,7 +920,7 @@ const registerCustomer = async (req, res) => {
       customerLastName: req.body.customerLastName,
       emailAddress: normalizedEmail, // Will be automatically encrypted by schema
       phoneNumber: req.body.phoneNumber, // Will be automatically encrypted by schema
-      passwordHash: bcrypt.hashSync(req.body.password, 10),
+      passwordHash: await bcrypt.hash(req.body.password, 10),
       address: req.body.street ? `${req.body.street}${req.body.apartment ? `, ${req.body.apartment}` : ''}` : '',
       city: req.body.city || '',
       postalCode: req.body.postalCode || '',
@@ -1194,18 +1001,9 @@ router.post('/login', loginLimiter, validatePaidStorefrontToken, async (req, res
     }
 
     // Normalize email domain for login
-    const normalizedEmail = normalizeEmailDomain(emailAddress.toLowerCase());
+    const normalizedEmail = normalizeEmailDomain(String(emailAddress).toLowerCase());
 
-    // Since email is encrypted, we need to get all customers and compare
-    const customers = await Customer.find({ clientID: req.clientID });
-    
-    let customer = null;
-    for (const c of customers) {
-      if (c.emailAddress.toLowerCase() === normalizedEmail) {
-        customer = c;
-        break;
-      }
-    }
+    const customer = await findCustomerByEmail(Customer, req.clientID, normalizedEmail);
 
     if (!customer) {
       return res.status(401).json({ error: 'Invalid email address or password' });
@@ -1214,7 +1012,7 @@ router.post('/login', loginLimiter, validatePaidStorefrontToken, async (req, res
     const passwordMatch =
       customer.passwordHash &&
       typeof customer.passwordHash === 'string' &&
-      bcrypt.compareSync(password, customer.passwordHash);
+      (await bcrypt.compare(password, customer.passwordHash));
     if (!passwordMatch) {
       return res.status(401).json({ error: 'Invalid email address or password' });
     }
@@ -1370,18 +1168,9 @@ router.post('/resend-verification', emailActionLimiter, validatePaidStorefrontTo
     }
 
     // Normalize email domain
-    const normalizedEmail = normalizeEmailDomain(emailAddress.toLowerCase());
+    const normalizedEmail = normalizeEmailDomain(String(emailAddress).toLowerCase());
 
-    // Find customer by email (iterate through decrypted emails)
-    const customers = await Customer.find({ clientID: req.clientID });
-    let customer = null;
-    
-    for (const c of customers) {
-      if (c.emailAddress.toLowerCase() === normalizedEmail) {
-        customer = c;
-        break;
-      }
-    }
+    const customer = await findCustomerByEmail(Customer, req.clientID, normalizedEmail);
     
     if (!customer || customer.isVerified) {
       return res.json({ success: true, message: VERIFY_SENT_MESSAGE });
@@ -1438,18 +1227,9 @@ router.post('/reset-password', emailActionLimiter, validatePaidStorefrontToken, 
     }
 
     // Normalize email domain
-    const normalizedEmail = normalizeEmailDomain(emailAddress.toLowerCase());
+    const normalizedEmail = normalizeEmailDomain(String(emailAddress).toLowerCase());
 
-    // Find customer by email (iterate through decrypted emails)
-    const customers = await Customer.find({ clientID: req.clientID });
-    let customer = null;
-    
-    for (const c of customers) {
-      if (c.emailAddress.toLowerCase() === normalizedEmail) {
-        customer = c;
-        break;
-      }
-    }
+    const customer = await findCustomerByEmail(Customer, req.clientID, normalizedEmail);
     
     if (!customer) {
       return res.json({ success: true, message: RESET_SENT_MESSAGE });
@@ -1518,7 +1298,7 @@ router.post('/reset-password/:token', emailActionLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Invalid or expired reset token' });
     }
 
-    customer.passwordHash = bcrypt.hashSync(password, 10);
+    customer.passwordHash = await bcrypt.hash(password, 10);
     customer.resetPasswordToken = undefined;
     customer.resetPasswordExpires = undefined;
     await customer.save();
@@ -1577,38 +1357,14 @@ router.get('/', validatePaidStorefrontToken, requireStaffCustomerAccess, async (
 // UPDATE CUSTOMER
 router.put('/:id', validatePaidStorefrontToken, requireStaffOrSelfCustomer, async (req, res) => {
   try {
-    const updates = { ...req.body };
-    
-    // Remove fields that shouldn't be updated directly
-    delete updates._id;
-    delete updates.passwordHash;
-    delete updates.clientID;
-    delete updates.emailVerificationToken;
-    delete updates.resetPasswordToken;
-    delete updates.totalOrders;
-    delete updates.totalSpent;
-    delete updates.customerSince;
-    delete updates.isVerified;
+    const updates = ownedUpdate(req.body, CUSTOMER_LOCKED_FIELDS);
     
     // Handle email update specially (check for duplicates)
     if (updates.emailAddress) {
-      const normalizedEmail = normalizeEmailDomain(updates.emailAddress.toLowerCase());
+      const normalizedEmail = normalizeEmailDomain(String(updates.emailAddress).toLowerCase());
       
       // Check if email is already taken by another customer
-      const customers = await Customer.find({ 
-        clientID: req.clientID,
-        _id: { $ne: req.params.id }
-      });
-      
-      let emailExists = false;
-      for (const c of customers) {
-        if (c.emailAddress.toLowerCase() === normalizedEmail) {
-          emailExists = true;
-          break;
-        }
-      }
-      
-      if (emailExists) {
+      if (await findCustomerByEmail(Customer, req.clientID, normalizedEmail, { exceptId: req.params.id })) {
         return res.status(409).json({ error: 'Email address is already in use' });
       }
       

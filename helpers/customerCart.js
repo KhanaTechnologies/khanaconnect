@@ -1,5 +1,6 @@
 const Product = require('../models/product');
 const { catalogUnitPrice } = require('./productUnitPrice');
+const { findByEmail } = require('./emailLookup');
 
 function normalizeVariant(variant) {
   if (!variant || typeof variant !== 'object') return { name: '', value: '' };
@@ -9,14 +10,8 @@ function normalizeVariant(variant) {
   };
 }
 
-async function findCustomerByEmail(Customer, clientID, normalizedEmail) {
-  const customers = await Customer.find({ clientID });
-  for (const c of customers) {
-    if (c.emailAddress.toLowerCase() === normalizedEmail) {
-      return c;
-    }
-  }
-  return null;
+function findCustomerByEmail(Customer, clientID, email, options) {
+  return findByEmail(Customer, clientID, email, options);
 }
 
 async function computeCartLine(product, quantity, variant) {

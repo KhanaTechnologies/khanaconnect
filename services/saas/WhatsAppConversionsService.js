@@ -49,12 +49,7 @@ async function resolvePageId(clientId) {
   }
 }
 
-function httpError(message, status = 400, extra = {}) {
-  const err = new Error(message);
-  err.status = status;
-  Object.assign(err, extra);
-  return err;
-}
+const { httpError } = require('../../helpers/httpError');
 
 function formatMetaError(err, logContext = {}) {
   const data = err?.response?.data;

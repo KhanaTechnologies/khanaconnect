@@ -2,50 +2,23 @@ const Customer = require('../models/customer');
 const { Order } = require('../models/order');
 const Email = require('../models/Email');
 const Booking = require('../models/booking');
+const { recoveredCarts } = require('./cartRecovery');
 // Resolved lazily: revenueCommandCenter requires this module, so a top-level
 // destructure would capture undefined (circular dependency).
 const isAbandonedCart = (customer) => require('./revenueCommandCenter').isAbandonedCart(customer);
 
 const MS_DAY = 24 * 60 * 60 * 1000;
-const RECOVERY_WINDOW_MS = 14 * MS_DAY;
 
 async function getCartRecoveryStats(clientID) {
-  const reminded = await Customer.find({
-    clientID,
-    'cartReminder.lastSent': { $exists: true, $ne: null },
-  }).select('_id cartReminder cart');
-
-  let recoveredCount = 0;
-  let recoveredRevenue = 0;
-  let remindersSent = reminded.length;
-
-  for (const c of reminded) {
-    const sentAt = new Date(c.cartReminder.lastSent);
-    const windowEnd = new Date(sentAt.getTime() + RECOVERY_WINDOW_MS);
-
-    const orders = await Order.find({
-      clientID,
-      customer: c._id,
-      paid: true,
-      dateOrdered: { $gte: sentAt, $lte: windowEnd },
-    }).select('finalPrice totalPrice dateOrdered');
-
-    if (!orders.length) continue;
-
-    const revenue = orders.reduce(
-      (s, o) => s + Number(o.finalPrice || o.totalPrice || 0),
-      0
-    );
-    if (revenue > 0) {
-      recoveredCount += 1;
-      recoveredRevenue += revenue;
-    }
-  }
+  const reminded = await Customer.find({ clientID, 'cartReminder.lastSent': { $ne: null } })
+    .select('_id cartReminder.lastSent')
+    .lean();
+  const recovered = await recoveredCarts(clientID, reminded);
 
   return {
-    remindersSent,
-    recoveredCount,
-    recoveredRevenue: Math.round(recoveredRevenue * 100) / 100,
+    remindersSent: reminded.length,
+    recoveredCount: recovered.count,
+    recoveredRevenue: Math.round(recovered.revenue * 100) / 100,
   };
 }
 
@@ -57,7 +30,8 @@ async function getCampaignAttribution(clientID, limit = 15) {
   })
     .sort({ date: -1 })
     .limit(limit)
-    .select('newsletterId subject date recipientName');
+    .select('newsletterId subject date')
+    .lean();
 
   if (!newsletters.length) return [];
 
@@ -85,8 +59,8 @@ async function getCampaignAttribution(clientID, limit = 15) {
       paid: true,
       dateOrdered: { $gte: sentAt, $lte: windowEnd },
     })
-      .populate('customer', 'emailAddress')
-      .select('finalPrice totalPrice dateOrdered customer');
+      .select('finalPrice totalPrice')
+      .lean();
 
     const revenue = orders.reduce(
       (s, o) => s + Number(o.finalPrice || o.totalPrice || 0),
@@ -173,5 +147,4 @@ module.exports = {
   getCampaignAttribution,
   getAbandonedBookings,
   listCustomersDueAutoCartReminder,
-  RECOVERY_WINDOW_MS,
 };
