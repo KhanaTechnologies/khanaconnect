@@ -1,12 +1,8 @@
-async function findB2BBuyerByEmail(B2BBuyer, clientID, normalizedEmail) {
-  const buyers = await B2BBuyer.find({ clientID }).select('+passwordHash');
-  const target = normalizedEmail.trim().toLowerCase();
-  for (const buyer of buyers) {
-    if (String(buyer.email).toLowerCase() === target) {
-      return buyer;
-    }
-  }
-  return null;
+const { findByEmail } = require('./emailLookup');
+
+/** The buyer with this email, with the password hash for signing in. */
+function findB2BBuyerByEmail(B2BBuyer, clientID, email) {
+  return findByEmail(B2BBuyer, clientID, email, { select: '+passwordHash' });
 }
 
 module.exports = { findB2BBuyerByEmail };

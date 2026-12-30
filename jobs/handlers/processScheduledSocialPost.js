@@ -5,13 +5,7 @@ const { MAX_LATE_MS, mayHaveGoneOut } = require('../../helpers/approvedPost');
 
 const STUCK_MS = 10 * 60 * 1000;
 
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const { escapeHtml } = require('../../helpers/escapeHtml');
 
 /**
  * Email the error inbox when a scheduled post did not go out everywhere.

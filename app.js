@@ -23,15 +23,13 @@ const { startJobScheduler, stopJobScheduler } = require('./config/agenda');
 
 // failureEmail helper
 const failureEmail = require('./helpers/failureEmail');
+const { escapeHtml } = require('./helpers/escapeHtml');
 
 // Booking Reminder Service
 const ReminderService = require('./helpers/reminderService');
 
-// required for IMAP + Socket.IO integration
 const http = require('http');
-const { Server } = require('socket.io');
 const emailRouter = require('./routes/emailRouter');
-const { startImap } = require('./helpers/imapService');
 
 /**
  * ========================
@@ -148,7 +146,7 @@ function alertBlockedOrigin(origin) {
 
   failureEmail.sendErrorEmail({
     subject: 'CORS Blocked Request',
-    html: `<h3>CORS Blocked Request</h3><p><strong>Origin:</strong> ${origin}</p>`
+    html: `<h3>CORS Blocked Request</h3><p><strong>Origin:</strong> ${escapeHtml(origin)}</p>`
   }).catch(e => console.error('Failed to send CORS alert email:', e));
 }
 
@@ -196,38 +194,8 @@ app.use(compression());
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
-/**
- * ========================
- * REQUEST PARSING & LOGGING
- * ========================
- */
-
-// Body parsing with limits
-app.use(express.json({
-  limit: '10mb',
-  verify: (req, _res, buf) => {
-    req.rawBody = buf.toString('utf8');
-  },
-}));
-app.use(express.urlencoded({ extended: true, limit: '10mb', parameterLimit: 100 }));
-
-// Strip MongoDB operators ($gt, etc.) from body/query/params — after parsers, before routes
-app.use(mongoSanitize);
-
-app.use(cookieParser());
-// Dashboard sessions via HttpOnly cookie on api.khanatechnologies.co.za (helpers/sessionCookie.js)
-app.use(sessionCookieAuth(ALLOWED_ORIGINS));
+// Every request in the log, files included
 app.use(morgan('combined'));
-
-// Request size limiting
-app.use((req, res, next) => {
-  if (req.headers['content-length'] > 10 * 1024 * 1024) {
-    return res.status(413).json({ error: 'Request entity too large' });
-  }
-  next();
-});
-
-app.use(failureEmail.captureResponse);
 
 // Static Files — shared headers for public assets embedded on external storefronts
 // Uploads are user-supplied files on the API's own origin. The sandbox CSP stops an uploaded
@@ -279,13 +247,14 @@ app.use("/uploads", express.static(path.join(__dirname, "uploads"), {
 const swaggerUi = require('swagger-ui-express');
 const { spec: buildOpenApiSpec } = require('./config/openapi');
 const openApiDocument = buildOpenApiSpec();
+const openApiJson = JSON.stringify(openApiDocument);
 
 app.get('/openapi.json', (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   if (req.query.export === '1' || req.query.download === '1') {
     res.setHeader('Content-Disposition', 'attachment; filename="khana-connect-openapi.json"');
   }
-  res.send(openApiDocument);
+  res.send(openApiJson);
 });
 
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openApiDocument, {
@@ -303,6 +272,39 @@ app.use(generalLimiter);
 app.use('/api/v1/auth', authLimiter);
 app.use('/api/v1/client/login', authLimiter);
 app.use('/api/v1', apiLimiter);
+
+/**
+ * ========================
+ * REQUEST PARSING
+ * ========================
+ */
+
+// Request size limiting
+app.use((req, res, next) => {
+  if (req.headers['content-length'] > 10 * 1024 * 1024) {
+    return res.status(413).json({ error: 'Request entity too large' });
+  }
+  next();
+});
+
+// Body parsing with limits
+app.use(express.json({
+  limit: '10mb',
+  // Meta signs the exact bytes of its webhooks (middleware/saasWebhookVerifier.js). Nothing else needs them.
+  verify: (req, _res, buf) => {
+    if (req.originalUrl.includes('/webhooks/')) req.rawBody = buf.toString('utf8');
+  },
+}));
+app.use(express.urlencoded({ extended: true, limit: '10mb', parameterLimit: 100 }));
+
+// Strip MongoDB operators ($gt, etc.) from body/query/params — after parsers, before routes
+app.use(mongoSanitize);
+
+app.use(cookieParser());
+// Dashboard sessions via HttpOnly cookie on api.khanatechnologies.co.za (helpers/sessionCookie.js)
+app.use(sessionCookieAuth(ALLOWED_ORIGINS));
+
+app.use(failureEmail.captureResponse);
 
 /**
  * ========================
@@ -492,7 +494,7 @@ mongoose.connect(process.env.CONNECTION_STRING, {
   console.log('❌ DB Connection Error:', err);
   failureEmail.sendErrorEmail({
     subject: 'DB Connection Error',
-    html: `<pre>${err.stack}</pre>`
+    html: `<pre>${escapeHtml(err.stack)}</pre>`
   }).catch(e => console.error('Failed to send DB connection error email:', e));
 });
 
@@ -517,7 +519,7 @@ process.on('uncaughtException', (err) => {
   setTimeout(exit, 5000).unref();
   failureEmail.sendErrorEmail({
     subject: 'UNCAUGHT EXCEPTION (server restarting)',
-    html: `<pre>${String(err?.stack || err).replace(/</g, '&lt;')}</pre>`,
+    html: `<pre>${escapeHtml(err?.stack || err)}</pre>`,
     dedupe: false,
   })
     .catch(e => console.error('Failed to send uncaughtException email:', e))
@@ -528,7 +530,7 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('💥 UNHANDLED REJECTION:', reason);
   failureEmail.sendErrorEmail({
     subject: 'UNHANDLED REJECTION',
-    html: `<pre>${reason?.stack || reason}</pre>`
+    html: `<pre>${escapeHtml(reason?.stack || reason)}</pre>`
   }).catch(e => console.error('Failed to send unhandledRejection email:', e));
 });
 
@@ -543,25 +545,6 @@ app.use(failureEmail.globalErrorHandler);
 const PORT = process.env.PORT || 3000;
 const server = http.createServer(app);
 bandwidthMeter.attachServer(server);
-
-// Socket.IO
-const io = new Server(server, { 
-  cors: { 
-    origin: ALLOWED_ORIGINS,
-    methods: ['GET', 'POST']
-  },
-  pingTimeout: 60000,
-  pingInterval: 25000
-});
-
-app.locals.io = io;
-
-io.on('connection', socket => {
-  console.log('Socket connected:', socket.id);
-  socket.on('disconnect', () => {
-    console.log('Socket disconnected:', socket.id);
-  });
-});
 
 // Start server
 server.listen(PORT, () => {

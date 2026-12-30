@@ -3,13 +3,7 @@
  * Strips obvious inline script/event handlers; signatures are trusted admin content but not arbitrary XSS.
  */
 
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const { escapeHtml } = require('./escapeHtml');
 
 function stripInlineRisks(html) {
   return String(html)

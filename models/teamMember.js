@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { encrypt, decrypt } = require('../helpers/encryption');
+const { emailLookupPlugin } = require('../helpers/emailLookup');
 
 const encryptedString = {
   type: String,
@@ -84,5 +85,7 @@ teamMemberSchema.set('toJSON', {
 });
 
 teamMemberSchema.set('toObject', { virtuals: true, getters: true });
+
+teamMemberSchema.plugin(emailLookupPlugin, { path: 'email' });
 
 module.exports = mongoose.model('TeamMember', teamMemberSchema);

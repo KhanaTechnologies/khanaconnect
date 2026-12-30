@@ -1,34 +1,16 @@
 const TeamMember = require('../models/teamMember');
+const { findByEmail } = require('./emailLookup');
 
 function normalizeTeamEmail(email) {
   return typeof email === 'string' ? email.trim().toLowerCase() : '';
 }
 
-async function findTeamMemberByEmail(clientID, email, options = {}) {
-  const normalizedEmail = normalizeTeamEmail(email);
-  if (!normalizedEmail) return null;
-
-  let query = TeamMember.find({ clientID });
-  if (options.selectPasswordHash) {
-    query = query.select('+passwordHash');
-  }
-
-  const members = await query;
-  for (const member of members) {
-    if (member.email.toLowerCase() === normalizedEmail) {
-      return member;
-    }
-  }
-  return null;
+function findTeamMemberByEmail(clientID, email, { selectPasswordHash = false } = {}) {
+  return findByEmail(TeamMember, clientID, email, { select: selectPasswordHash ? '+passwordHash' : undefined });
 }
 
 async function teamMemberEmailExists(clientID, email, excludeMemberId = null) {
-  const member = await findTeamMemberByEmail(clientID, email);
-  if (!member) return false;
-  if (excludeMemberId && String(member._id) === String(excludeMemberId)) {
-    return false;
-  }
-  return true;
+  return !!(await findByEmail(TeamMember, clientID, email, { exceptId: excludeMemberId }));
 }
 
 module.exports = {

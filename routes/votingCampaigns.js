@@ -10,6 +10,7 @@ const Vote = require('../models/Vote');
 const Customer = require('../models/customer');
 const { body, validationResult } = require('express-validator');
 const { wrapRoute } = require('../helpers/failureEmail');
+const { ownedUpdate } = require('../helpers/safeUpdate');
 const { escapeRegex } = require('../helpers/escapeRegex');
 const { verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { createDashboardAuth } = require('../helpers/dashboardAuth');
@@ -1302,7 +1303,7 @@ router.put('/:id', validateClient, wrapRoute(async (req, res) => {
       _id: req.params.id, 
       clientId: req.clientId 
     },
-    { ...req.body, updatedAt: new Date() },
+    { ...ownedUpdate(req.body), updatedAt: new Date() },
     { returnDocument: 'after', runValidators: true }
   );
 
@@ -1997,27 +1998,24 @@ router.get('/public/:id/my-vote', validateCustomer, wrapRoute(async (req, res) =
 router.get('/customer/votes', validateCustomer, wrapRoute(async (req, res) => {
   const votes = await Vote.getCustomerVotes(req.customerId);
 
-  // Enhance with campaign and item images
-  const enhancedVotes = await Promise.all(votes.map(async (vote) => {
-    const campaign = await VotingCampaign.findById(vote.campaignId);
-    let itemImage = vote.itemImageAtVote;
-    
-    if (!itemImage && campaign) {
-      const item = campaign.items.find(i => 
-        i.itemId === vote.itemId || i._id.toString() === vote.itemId
-      );
-      if (item) {
-        itemImage = item.mainImage || item.thumbnail;
-      }
-    }
-    
+  // A vote from before pictures were stored with it: take the picture from the campaign.
+  const campaignIds = votes.filter((v) => !v.itemImageAtVote && v.campaignId).map((v) => v.campaignId._id);
+  const campaigns = campaignIds.length
+    ? await VotingCampaign.find({ _id: { $in: campaignIds } }).select('items').lean()
+    : [];
+  const itemsByCampaign = new Map(campaigns.map((c) => [String(c._id), c.items || []]));
+
+  const enhancedVotes = votes.map((vote) => {
+    const item = (itemsByCampaign.get(String(vote.campaignId?._id)) || []).find(
+      (i) => i.itemId === vote.itemId || String(i._id) === vote.itemId
+    );
     return {
       ...vote.toObject(),
-      itemImage,
+      itemImage: vote.itemImageAtVote || item?.mainImage || item?.thumbnail,
       campaignTitle: vote.campaignId?.title,
       campaignType: vote.campaignId?.campaignType
     };
-  }));
+  });
 
   res.json({
     success: true,

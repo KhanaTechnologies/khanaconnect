@@ -12,6 +12,7 @@ const SaasWhatsAppTemplate = require('../../models/SaasWhatsAppTemplate');
 const SaasWhatsAppAutoRule = require('../../models/SaasWhatsAppAutoRule');
 const SaasWhatsAppBroadcast = require('../../models/SaasWhatsAppBroadcast');
 const Customer = require('../../models/customer');
+const { findByEmail } = require('../../helpers/emailLookup');
 const { Order } = require('../../models/order');
 const Booking = require('../../models/booking');
 const TeamMember = require('../../models/teamMember');
@@ -21,12 +22,7 @@ const { normalizePhoneE164 } = require('../../helpers/whatsappLink');
 const WA_API_BASE = process.env.WHATSAPP_GRAPH_BASE || 'https://graph.facebook.com/v25.0';
 const SESSION_HOURS = 24;
 
-function httpError(message, status = 400, extra = {}) {
-  const err = new Error(message);
-  err.status = status;
-  Object.assign(err, extra);
-  return err;
-}
+const { httpError } = require('../../helpers/httpError');
 
 function phoneLookupKeys(raw) {
   const e164 = normalizePhoneE164(raw) || String(raw || '').replace(/\D/g, '');
@@ -1450,25 +1446,31 @@ class WhatsAppInboxService {
     }
 
     // Sample first-response: for up to 80 contacts, find first outbound after first inbound in window
-    const contactsSample = [...new Set(recentInbound.map((m) => m.contact_wa_id))].slice(0, 80);
+    const firstIn = new Map();
+    for (const { contact_wa_id: contact, timestamp } of recentInbound) {
+      if (timestamp && !firstIn.has(contact) && firstIn.size < 80) firstIn.set(contact, timestamp);
+    }
+    const replies = firstIn.size
+      ? await SaasWhatsAppMessage.find({
+          client_id: clientId,
+          contact_wa_id: { $in: [...firstIn.keys()] },
+          direction: 'outbound',
+          deleted_at: null,
+          timestamp: { $gt: new Date(Math.min(...[...firstIn.values()].map((t) => new Date(t).getTime()))) },
+        })
+          .sort({ timestamp: 1 })
+          .select('contact_wa_id timestamp')
+          .lean()
+      : [];
+    const firstOut = new Map();
+    for (const { contact_wa_id: contact, timestamp } of replies) {
+      if (!firstOut.has(contact) && timestamp > firstIn.get(contact)) firstOut.set(contact, timestamp);
+    }
     let responseSum = 0;
     let responseN = 0;
-    for (const contact of contactsSample) {
-      const firstIn = recentInbound.find((m) => m.contact_wa_id === contact);
-      if (!firstIn?.timestamp) continue;
-      const firstOut = await SaasWhatsAppMessage.findOne({
-        client_id: clientId,
-        contact_wa_id: contact,
-        direction: 'outbound',
-        deleted_at: null,
-        timestamp: { $gt: firstIn.timestamp },
-      })
-        .sort({ timestamp: 1 })
-        .select('timestamp')
-        .lean();
-      if (!firstOut?.timestamp) continue;
-      const mins = (new Date(firstOut.timestamp) - new Date(firstIn.timestamp)) / 60000;
-      if (mins >= 0 && mins < 60 * 48) {
+    for (const [contact, repliedAt] of firstOut) {
+      const mins = (new Date(repliedAt) - new Date(firstIn.get(contact))) / 60000;
+      if (mins < 60 * 48) {
         responseSum += mins;
         responseN += 1;
       }
@@ -1903,17 +1905,13 @@ class WhatsAppInboxService {
     if (!email) {
       email = `wa.${contact}@customers.local`;
     } else {
-      // Ensure email is unique for this tenant (emails are encrypted — scan matches).
-      const peers = await Customer.find({ clientID: clientId }).select('emailAddress').limit(5000);
-      for (const p of peers) {
-        if (String(p.emailAddress || '').toLowerCase() === email) {
-          throw httpError('A customer with this email already exists', 409);
-        }
+      if (await findByEmail(Customer, clientId, email)) {
+        throw httpError('A customer with this email already exists', 409);
       }
     }
 
     const phoneStored = contact.startsWith('+') ? contact : `+${contact}`;
-    const passwordHash = bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 10);
+    const passwordHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
 
     const customer = new Customer({
       clientID: clientId,
@@ -2035,16 +2033,8 @@ class WhatsAppInboxService {
     if (emailRaw !== undefined) {
       const email = String(emailRaw || '').trim().toLowerCase();
       if (!email) throw httpError('Email is required', 400);
-      const peers = await Customer.find({
-        clientID: clientId,
-        _id: { $ne: customer._id },
-      })
-        .select('emailAddress')
-        .limit(5000);
-      for (const p of peers) {
-        if (String(p.emailAddress || '').toLowerCase() === email) {
-          throw httpError('A customer with this email already exists', 409);
-        }
+      if (await findByEmail(Customer, clientId, email, { exceptId: customer._id })) {
+        throw httpError('A customer with this email already exists', 409);
       }
       customer.emailAddress = email;
     }

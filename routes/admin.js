@@ -13,6 +13,8 @@ const DiscountCode = require("../models/discountCode");
 const { getJwtSecret } = require('../helpers/jwtSecret');
 const { requireAdmin } = require('../middleware/requireAdmin');
 const { createClientRecord } = require('../helpers/clientCreate');
+const { ownedUpdate, mergeConnections } = require('../helpers/safeUpdate');
+const { stripClientSecrets } = require('../helpers/publicClientPayload');
 const {
   serializeSubscriptionSummary,
   applySubscriptionUpdate,
@@ -131,7 +133,7 @@ router.post('/clients/:id/delete-client-token', requireAdmin, wrapRoute(async (r
 }));
 
 function formatClientForAdmin(client) {
-  const json = client.toObject ? client.toObject() : client;
+  const json = stripClientSecrets(client.toObject ? client.toObject() : client, { includePayfastPassphrase: true });
   const summary = serializeSubscriptionSummary(client);
   const mongoId = json._id?.toString?.() || json._id;
   return {
@@ -197,16 +199,11 @@ router.delete("/clients/:id", requireAdmin, wrapRoute(async (req, res) => {
 
 // 🔹 UPDATE client details
 router.put("/clients/:id", requireAdmin, wrapRoute(async (req, res) => {
-  const updates = { ...req.body };
+  const updates = mergeConnections(ownedUpdate(req.body, ['token', 'sessionToken']));
 
   if (updates.password) {
-    updates.password = bcrypt.hashSync(updates.password, 10);
+    updates.password = await bcrypt.hash(String(updates.password), 10);
   }
-
-  delete updates._id;
-  delete updates.clientID;
-  delete updates.token;
-  delete updates.sessionToken;
 
   const updatedClient = await Client.findByIdAndUpdate(req.params.id, { $set: updates }, { returnDocument: 'after' })
     .select('-password -token -sessionToken');
@@ -422,7 +419,7 @@ router.post('/clients/:id/team', requireAdmin, wrapRoute(async (req, res) => {
       ? fullPermissions()
       : permissionsFromClient(client);
 
-  const passwordHash = bcrypt.hashSync(password, 10);
+  const passwordHash = await bcrypt.hash(password, 10);
 
   const member = await TeamMember.create({
     clientID,
@@ -484,7 +481,7 @@ router.put('/clients/:id/team/:memberId', requireAdmin, wrapRoute(async (req, re
   }
 
   if (password && String(password).length >= 6) {
-    member.passwordHash = bcrypt.hashSync(password, 10);
+    member.passwordHash = await bcrypt.hash(password, 10);
     if (member.orgRole === 'owner') {
       await Client.updateOne({ clientID }, { $set: { password: member.passwordHash } });
     }

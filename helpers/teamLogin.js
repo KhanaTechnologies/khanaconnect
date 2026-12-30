@@ -10,6 +10,7 @@ const {
   isClientSubscriptionActive,
 } = require('./clientSubscription');
 const { serializeLegalStatus } = require('./legalAcceptance');
+const { stripClientSecrets } = require('./publicClientPayload');
 
 async function ensureOwnerMember(client, email, passwordHash) {
   const existingOwner = await TeamMember.findOne({ clientID: client.clientID, orgRole: 'owner' });
@@ -30,10 +31,9 @@ async function ensureOwnerMember(client, email, passwordHash) {
 }
 
 function buildLoginResponse(client, member, token) {
-  const clientResponse = client.toObject();
-  delete clientResponse.password;
-  delete clientResponse.token;
-  delete clientResponse.businessEmailPassword;
+  const clientResponse = stripClientSecrets(client.toObject(), {
+    includePayfastPassphrase: !member || member.orgRole === 'owner',
+  });
 
   const permissions = member
     ? applyClientFeatureAccess(member.permissions, client)
@@ -79,7 +79,7 @@ function buildLoginResponse(client, member, token) {
 }
 
 async function authenticateClientLogin({ clientID, email, password }) {
-  const client = await Client.findOne({ clientID });
+  const client = typeof clientID === 'string' ? await Client.findOne({ clientID }) : null;
   if (!client) {
     return { ok: false, status: 400, message: 'Invalid client ID, email, or password' };
   }
@@ -93,7 +93,7 @@ async function authenticateClientLogin({ clientID, email, password }) {
 
   // Khana platform admin may sign in with client ID + password only
   if (!normalizedEmail && client.role === 'admin') {
-    if (!bcrypt.compareSync(passwordValue, client.password)) {
+    if (!(await bcrypt.compare(passwordValue, client.password))) {
       return { ok: false, status: 400, message: 'Invalid client ID, email, or password' };
     }
 
@@ -125,7 +125,7 @@ async function authenticateClientLogin({ clientID, email, password }) {
         message: 'Please accept your invite email and set a password before signing in.',
       };
     }
-    if (!bcrypt.compareSync(passwordValue, member.passwordHash)) {
+    if (!(await bcrypt.compare(passwordValue, member.passwordHash))) {
       return { ok: false, status: 400, message: 'Invalid client ID, email, or password' };
     }
   } else {

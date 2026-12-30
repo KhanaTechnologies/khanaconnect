@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const TrackingEvent = require('../models/TrackingEvent');
 const Client = require('../models/client');
+const { escapeHtml } = require('../helpers/escapeHtml');
 const eventProcessor = require('../services/eventProcessor');
 const { validateBatchEvents } = require('../middleware/validation');
 const sizeLimiter = require('../middleware/sizeLimiter');
@@ -98,7 +99,7 @@ const validateWithTracking = (req, res, next) => {
     console.error('Validation middleware error:', error);
     failureEmail.sendErrorEmail({
       subject: 'Tracking Validation Middleware Error',
-      html: `<h3>Validation Error</h3><pre>${error.stack}</pre>`
+      html: `<h3>Validation Error</h3><pre>${escapeHtml(error.stack)}</pre>`
     }).catch(e => console.error('Failed to send error email:', e));
     
     res.status(500).json({ error: 'Internal Server Error' });
@@ -114,7 +115,8 @@ const trackValidationError = async (req, error) => {
       eventType: 'VALIDATION_ERROR',
       metadata: {
         error: error.message,
-        requestBody: req.body,
+        // A sample: this address is public, so a stranger decides how big the body is.
+        requestBody: JSON.stringify(req.body || {}).slice(0, 2000),
         url: req.originalUrl,
         method: req.method,
         ip: req.trackingInfo?.ip
@@ -244,7 +246,7 @@ router.post('/batch',
     const existingHashes = await TrackingEvent.find(
       { eventHash: { $in: eventsWithHashes.map(e => e.eventHash) } },
       { eventHash: 1 }
-    );
+    ).lean();
     
     const existingHashSet = new Set(existingHashes.map(e => e.eventHash));
     const uniqueEvents = eventsWithHashes.filter(e => !existingHashSet.has(e.eventHash));
@@ -265,125 +267,13 @@ router.post('/batch',
 
     console.log(`✅ Stored ${insertedEvents.length} unique events out of ${events.length} total`);
 
-    // Group events by client for processing
-    const eventsByClient = {};
-    insertedEvents.forEach(event => {
-      const clientId = event.clientID;
-      if (!eventsByClient[clientId]) {
-        eventsByClient[clientId] = [];
-      }
-      eventsByClient[clientId].push(event);
-    });
-
-    // Queue events for ad platform delivery (async)
-    Object.entries(eventsByClient).forEach(([clientId, clientEvents]) => {
-      console.log(`🔍 Processing client ${clientId} with ${clientEvents.length} events...`);
-      
-      // Check if client has ad platforms enabled
-      Client.findOne({ clientID: clientId })
-        .then(clientDoc => {
-          if (!clientDoc) {
-            console.log(`❌ Client ${clientId} not found`);
-            return { queued: 0 };
-          }
-
-          // Convert to object with getters
-          const client = clientDoc.toObject({ getters: true });
-          
-          // Log raw vs decrypted values for debugging
-          console.log(`📋 Client ${clientId} - Raw encrypted values:`, {
-            pixelId: clientDoc.metaAds?.pixelId ? 
-              clientDoc.metaAds.pixelId.substring(0, 20) + '...' : 'missing',
-            accessToken: clientDoc.metaAds?.accessToken ? 'exists (encrypted)' : 'missing'
-          });
-          
-          // MANUALLY DECRYPT nested fields if they're still encrypted
-          if (client.metaAds) {
-            const crypto = require('crypto');
-            const { decrypt } = require('../helpers/encryption');
-            
-            // Manually decrypt pixelId if it's still encrypted
-            if (client.metaAds.pixelId && typeof client.metaAds.pixelId === 'string' && client.metaAds.pixelId.includes(':')) {
-              try {
-                const decrypted = decrypt(client.metaAds.pixelId);
-                console.log(`🔓 Decrypted pixelId: ${decrypted.substring(0, 5)}...`);
-                client.metaAds.pixelId = decrypted;
-              } catch (e) {
-                console.error(`❌ Failed to decrypt pixelId:`, e.message);
-              }
-            }
-            
-            // Manually decrypt accessToken if it's still encrypted
-            if (client.metaAds.accessToken && typeof client.metaAds.accessToken === 'string' && client.metaAds.accessToken.includes(':')) {
-              try {
-                const decrypted = decrypt(client.metaAds.accessToken);
-                console.log('🔓 Decrypted accessToken (value not logged)');
-                client.metaAds.accessToken = decrypted;
-              } catch (e) {
-                console.error(`❌ Failed to decrypt accessToken:`, e.message);
-              }
-            }
-            
-            // Manually decrypt testEventCode if it's still encrypted
-            if (client.metaAds.testEventCode && typeof client.metaAds.testEventCode === 'string' && client.metaAds.testEventCode.includes(':')) {
-              try {
-                const decrypted = decrypt(client.metaAds.testEventCode);
-                console.log(`🔓 Decrypted testEventCode: ${decrypted}`);
-                client.metaAds.testEventCode = decrypted;
-              } catch (e) {
-                console.error(`❌ Failed to decrypt testEventCode:`, e.message);
-              }
-            }
-          }
-
-          // Check Meta directly (don't rely on virtual)
-          const metaEnabled = client.metaAds?.enabled === true;
-          const hasPixelId = client.metaAds?.pixelId && client.metaAds.pixelId.length > 0;
-          const hasAccessToken = client.metaAds?.accessToken && client.metaAds.accessToken.length > 0;
-          
-          console.log(`📋 Client ${clientId} - After decryption:`, {
-            enabled: metaEnabled,
-            hasPixelId,
-            pixelIdPreview: client.metaAds?.pixelId ? 
-              client.metaAds.pixelId.substring(0, 5) + '...' : 'none',
-            hasAccessToken,
-            testEventCode: client.metaAds?.testEventCode || 'none'
-          });
-
-          if (metaEnabled && hasPixelId && hasAccessToken) {
-            console.log(`✅ Meta is enabled and configured for ${clientId}, sending ${clientEvents.length} events to processor`);
-            
-            // Make sure eventProcessor.processEvents exists and is called
-            if (typeof eventProcessor.processEvents === 'function') {
-              return eventProcessor.processEvents(clientEvents, client)
-                .then(result => {
-                  console.log(`✅ Successfully queued events for ${clientId}:`, result);
-                  return result;
-                })
-                .catch(err => {
-                  console.error(`❌ Error in eventProcessor for ${clientId}:`, err);
-                  throw err;
-                });
-            } else {
-              console.error(`❌ eventProcessor.processEvents is not a function`);
-              return { queued: 0, error: 'Processor not available' };
-            }
-          } else {
-            console.log(`⏭️ Meta not enabled/configured for ${clientId}, skipping:`, {
-              enabled: metaEnabled,
-              hasPixelId,
-              hasAccessToken
-            });
-          }
-          return { queued: 0 };
-        })
-        .catch(err => {
-          console.error(`❌ Error processing events for client ${clientId}:`, err);
-          failureEmail.sendErrorEmail({
-            subject: `Event Processing Error - Client ${clientId}`,
-            html: `<h3>Event Processing Error</h3><pre>${err.stack}</pre>`
-          }).catch(e => console.error('Failed to send error email:', e));
-        });
+    // Ad platforms get them in the background: the shopper's browser doesn't wait for that.
+    eventProcessor.processEvents(insertedEvents).catch((err) => {
+      console.error('Error queueing tracking events:', err);
+      failureEmail.sendErrorEmail({
+        subject: 'Event Processing Error',
+        html: `<h3>Event Processing Error</h3><pre>${escapeHtml(err.stack)}</pre>`,
+      }).catch((e) => console.error('Failed to send error email:', e.message));
     });
 
     // Update client tracking stats
@@ -481,60 +371,6 @@ router.get('/stats/:clientId', requireSelfOrAdmin('clientId'), asyncHandler(asyn
     delivery: deliveryStats
   });
 }));
-
-// Helper function to decrypt client data
-const decryptClientData = (client) => {
-  if (!client) return client;
-  
-  const crypto = require('crypto');
-  const { decrypt } = require('../helpers/encryption');
-  
-  // Create a deep copy
-  const decrypted = JSON.parse(JSON.stringify(client));
-  
-  // Helper to decrypt a field
-  const decryptField = (obj, field) => {
-    if (!obj) return;
-    const value = obj[field];
-    if (value && typeof value === 'string' && value.includes(':')) {
-      try {
-        obj[field] = decrypt(value);
-        return true;
-      } catch (e) {
-        console.error(`Failed to decrypt ${field}:`, e.message);
-        return false;
-      }
-    }
-    return false;
-  };
-  
-  // Decrypt Meta Ads fields
-  if (decrypted.metaAds) {
-    decryptField(decrypted.metaAds, 'pixelId');
-    decryptField(decrypted.metaAds, 'accessToken');
-    decryptField(decrypted.metaAds, 'testEventCode');
-  }
-  
-  // Decrypt Google Ads fields
-  if (decrypted.googleAds) {
-    decryptField(decrypted.googleAds, 'conversionId');
-    decryptField(decrypted.googleAds, 'apiKey');
-    decryptField(decrypted.googleAds, 'developerToken');
-    decryptField(decrypted.googleAds, 'clientId');
-    decryptField(decrypted.googleAds, 'clientSecret');
-    decryptField(decrypted.googleAds, 'refreshToken');
-    decryptField(decrypted.googleAds, 'customerId');
-    decryptField(decrypted.googleAds, 'conversionActionId');
-  }
-  
-  // Decrypt other fields
-  decryptField(decrypted, 'businessEmail');
-  decryptField(decrypted, 'businessEmailPassword');
-  decryptField(decrypted, 'ga4PropertyId');
-  
-  return decrypted;
-};
-
 
 // Debug endpoints — platform admin only (never public)
 router.get('/debug/queue-status', requireAdmin, async (req, res) => {

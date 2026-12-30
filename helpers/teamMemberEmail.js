@@ -44,11 +44,11 @@ async function changeTeamMemberPassword({ clientID, memberId, currentPassword, n
     throw httpError(404, 'Team member not found');
   }
 
-  if (!currentPassword || !bcrypt.compareSync(String(currentPassword), member.passwordHash)) {
+  if (!currentPassword || !(await bcrypt.compare(String(currentPassword), member.passwordHash))) {
     throw httpError(400, 'Current password is incorrect');
   }
 
-  const passwordHash = bcrypt.hashSync(String(newPassword), 10);
+  const passwordHash = await bcrypt.hash(String(newPassword), 10);
   member.passwordHash = passwordHash;
   await member.save();
 

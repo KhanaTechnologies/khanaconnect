@@ -8,6 +8,8 @@ const router = express.Router();
 const authJwt = require('../helpers/jwt');
 const rateLimit = require('express-rate-limit');
 const { wrapRoute } = require('../helpers/failureEmail');
+const { ownedUpdate, mergeConnections } = require('../helpers/safeUpdate');
+const { readOnlyBlockedResponse } = require('../helpers/readOnlyAccess');
 const { getJwtSecret, verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { BetaAnalyticsDataClient } = require('@google-analytics/data');
 const metaService = require('../services/metaService');
@@ -16,7 +18,6 @@ const {
   publicWhatsappPayload,
 } = require('../helpers/whatsappLink');
 const googleService = require('../services/googleService');
-const { encrypt, decrypt } = require('../helpers/encryption'); // ✅ Import from helper
 const { authenticateClientLogin } = require('../helpers/teamLogin');
 const {
   SESSION_PLACEHOLDER,
@@ -31,6 +32,8 @@ const { requireAdmin: requirePlatformAdmin, resolvePlatformAdmin } = require('..
 const {
   publicClientPayload,
   stripClientSecrets,
+  maskSecrets,
+  SECRET_IS_SET,
   payfastPassphraseAccess,
 } = require('../helpers/publicClientPayload');
 const {
@@ -66,24 +69,6 @@ function generateToken(client) {
 
 // Middleware to authenticate token (dashboard team sessions)
 const authenticateToken = createDashboardAuth('sales');
-
-// Admin check middleware — platform-admin sessions only (see middleware/requireAdmin.js)
-async function requireAdmin(req, res, next) {
-  try {
-    const token = req.headers.authorization?.split(' ')[1];
-    if (!token) return res.status(401).json({ error: 'Unauthorized' });
-
-    const { decoded } = verifyJwtWithAnySecret(jwt, token);
-    if (!(await resolvePlatformAdmin(decoded))) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-
-    req.user = decoded;
-    next();
-  } catch (error) {
-    next(error);
-  }
-}
 
 // Dashboard permission middleware
 function checkDashboardPermission(requiredPermission = 'view') {
@@ -151,1032 +136,6 @@ function checkDashboardPermission(requiredPermission = 'view') {
     }
   };
 }
-
-// --------------------
-// KEY ROTATION MIGRATION (secret -> ENCRYPTION_KEY)
-// --------------------
-
-router.post('/migrate/rotate-encryption-key', requireAdmin, wrapRoute(async (req, res) => {
-  // Check if we have both keys
-  if (!process.env.secret || !process.env.ENCRYPTION_KEY) {
-    return res.status(400).json({
-      success: false,
-      error: 'Both secret (old key) and ENCRYPTION_KEY (new key) are required for migration'
-    });
-  }
-
-  // Safety check for production
-  if (process.env.NODE_ENV === 'production' && !req.query.confirm) {
-    return res.status(400).json({
-      success: false,
-      error: 'This is a destructive operation. Add ?confirm=true to run in production'
-    });
-  }
-
-  // Import crypto directly (not from encryption helper)
-  const crypto = require('crypto');
-
-  const migrationId = `key_rotation_${Date.now()}`;
-  const startTime = new Date();
-
-  // Get total count for progress tracking
-  const totalCount = await Client.countDocuments({});
-  
-  const results = {
-    migrationId,
-    startTime,
-    total: totalCount,
-    processed: 0,
-    reEncrypted: 0,
-    failed: 0,
-    skipped: 0,
-    alreadyWithNewKey: 0,
-    details: []
-  };
-
-  // Process in batches
-  const batchSize = 50;
-  let skip = 0;
-  let hasMore = true;
-
-  while (hasMore) {
-    const clients = await Client.find({}).skip(skip).limit(batchSize);
-    
-    if (clients.length === 0) {
-      hasMore = false;
-      break;
-    }
-
-    // Process each client in the batch
-    for (const client of clients) {
-      try {
-        console.log(`Processing client: ${client.clientID}`);
-        
-        let modified = false;
-        const clientResult = {
-          clientID: client.clientID,
-          companyName: client.companyName,
-          fieldsReEncrypted: [],
-          fieldsAlreadyWithNewKey: [],
-          fieldsFailed: [],
-          fieldsSkipped: []
-        };
-
-        // Helper function to check and re-encrypt a field
-        const reEncryptField = (currentValue, fieldName) => {
-          if (!currentValue || typeof currentValue !== 'string') {
-            clientResult.fieldsSkipped.push({ field: fieldName, reason: 'No value or not string' });
-            return null;
-          }
-
-          if (!currentValue.includes(':')) {
-            clientResult.fieldsSkipped.push({ field: fieldName, reason: 'Not encrypted (no colon)' });
-            return null;
-          }
-
-          // Try to decrypt with old key
-          try {
-            const [ivHex, encryptedHex] = currentValue.split(':');
-            const iv = Buffer.from(ivHex, 'hex');
-            const oldKey = crypto.scryptSync(process.env.secret, 'salt', 32);
-            const decipher = crypto.createDecipheriv('aes-256-cbc', oldKey, iv);
-            let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-            decrypted += decipher.final('utf8');
-
-            // Re-encrypt with new key
-            const newIv = crypto.randomBytes(16);
-            const newKey = Buffer.from(process.env.ENCRYPTION_KEY, 'hex');
-            const cipher = crypto.createCipheriv('aes-256-cbc', newKey, newIv);
-            let encrypted = cipher.update(decrypted, 'utf8', 'hex');
-            encrypted += cipher.final('hex');
-            
-            clientResult.fieldsReEncrypted.push(fieldName);
-            return `${newIv.toString('hex')}:${encrypted}`;
-          } catch (error) {
-            // Try with new key (maybe already rotated)
-            try {
-              const [ivHex, encryptedHex] = currentValue.split(':');
-              const iv = Buffer.from(ivHex, 'hex');
-              const newKey = Buffer.from(process.env.ENCRYPTION_KEY, 'hex');
-              const decipher = crypto.createDecipheriv('aes-256-cbc', newKey, iv);
-              let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-              decrypted += decipher.final('utf8');
-              
-              clientResult.fieldsAlreadyWithNewKey.push(fieldName);
-              return null; // No change needed
-            } catch (secondError) {
-              clientResult.fieldsFailed.push({ 
-                field: fieldName, 
-                error: 'Cannot decrypt with either key' 
-              });
-              return null;
-            }
-          }
-        };
-
-        // Process businessEmail
-        if (client.businessEmail) {
-          const newValue = reEncryptField(client.businessEmail, 'businessEmail');
-          if (newValue) {
-            client.businessEmail = newValue;
-            modified = true;
-          }
-        }
-
-        // Process businessEmailPassword
-        if (client.businessEmailPassword) {
-          const newValue = reEncryptField(client.businessEmailPassword, 'businessEmailPassword');
-          if (newValue) {
-            client.businessEmailPassword = newValue;
-            modified = true;
-          }
-        }
-
-        // Save if modified
-        if (modified) {
-          try {
-            await client.save();
-            results.reEncrypted++;
-            clientResult.status = 're-encrypted';
-          } catch (saveError) {
-            console.error(`❌ Failed to save client ${client.clientID}:`, saveError);
-            clientResult.status = 'save-failed';
-            clientResult.saveError = saveError.message;
-            results.failed++;
-          }
-        } else {
-          if (clientResult.fieldsAlreadyWithNewKey.length > 0) {
-            results.alreadyWithNewKey++;
-            clientResult.status = 'already-with-new-key';
-          } else if (clientResult.fieldsFailed.length > 0) {
-            results.failed++;
-            clientResult.status = 'failed';
-          } else {
-            results.skipped++;
-            clientResult.status = 'skipped';
-          }
-        }
-
-        results.processed++;
-        results.details.push(clientResult);
-
-      } catch (clientError) {
-        console.error(`❌ Critical error processing client ${client.clientID}:`, clientError);
-        results.failed++;
-        results.details.push({
-          clientID: client.clientID,
-          companyName: client.companyName,
-          status: 'failed',
-          error: clientError.message
-        });
-      }
-    }
-
-    skip += batchSize;
-    
-    // Log progress
-    console.log(`Key rotation progress: ${results.processed}/${totalCount} (${Math.round(results.processed/totalCount*100)}%)`);
-    
-    // Small delay to reduce load
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
-
-  const endTime = new Date();
-  results.endTime = endTime;
-  results.duration = `${(endTime - startTime) / 1000}s`;
-
-  res.json({
-    success: true,
-    message: 'Key rotation migration completed',
-    summary: {
-      total: results.total,
-      reEncrypted: results.reEncrypted,
-      alreadyWithNewKey: results.alreadyWithNewKey,
-      failed: results.failed,
-      skipped: results.skipped,
-      duration: results.duration
-    },
-    migrationId
-  });
-}));
-
-// Add this debug endpoint to see raw encrypted data
-router.get('/debug/raw-encrypted-data', requireAdmin, wrapRoute(async (req, res) => {
-  const clients = await Client.find({}).lean(); // Use lean() to bypass getters
-  
-  const result = clients.map(client => ({
-    clientID: client.clientID,
-    businessEmail: client.businessEmail ? {
-      value: client.businessEmail,
-      type: typeof client.businessEmail,
-      isEncrypted: client.businessEmail.includes ? client.businessEmail.includes(':') : false,
-      length: client.businessEmail.length
-    } : null,
-    businessEmailPassword: client.businessEmailPassword ? {
-      value: client.businessEmailPassword,
-      type: typeof client.businessEmailPassword,
-      isEncrypted: client.businessEmailPassword.includes ? client.businessEmailPassword.includes(':') : false,
-      length: client.businessEmailPassword.length
-    } : null
-  }));
-  
-  res.json({
-    success: true,
-    data: result
-  });
-}));
-
-// Migration to encrypt merchant_key and passphrase with ENCRYPTION_KEY
-router.post('/migrate/encrypt-merchant-fields', requireAdmin, wrapRoute(async (req, res) => {
-  // Safety check for production
-  if (process.env.NODE_ENV === 'production' && !req.query.confirm) {
-    return res.status(400).json({
-      success: false,
-      error: 'This is a destructive operation. Add ?confirm=true to run in production'
-    });
-  }
-
-  // Check if we have the new encryption key
-  if (!process.env.ENCRYPTION_KEY) {
-    return res.status(400).json({
-      success: false,
-      error: 'ENCRYPTION_KEY environment variable is required for encryption'
-    });
-  }
-
-  const crypto = require('crypto');
-  
-  // Setup new encryption key
-  const newKey = Buffer.from(process.env.ENCRYPTION_KEY, 'hex');
-
-  const clients = await Client.find({});
-  const results = {
-    total: clients.length,
-    encrypted: 0,
-    failed: 0,
-    skipped: 0,
-    details: []
-  };
-
-  for (const client of clients) {
-    try {
-      let modified = false;
-      const clientResult = {
-        clientID: client.clientID,
-        companyName: client.companyName,
-        encryptedFields: [],
-        skippedFields: []
-      };
-
-      // Helper function to encrypt with NEW key
-      const encryptWithNewKey = (text, fieldName) => {
-        if (!text) return null;
-        
-        // Skip if already encrypted (has colon)
-        if (typeof text === 'string' && text.includes(':')) {
-          clientResult.skippedFields.push({ field: fieldName, reason: 'Already encrypted' });
-          return null;
-        }
-
-        try {
-          const iv = crypto.randomBytes(16);
-          const cipher = crypto.createCipheriv('aes-256-cbc', newKey, iv);
-          let encrypted = cipher.update(text.toString(), 'utf8', 'hex');
-          encrypted += cipher.final('hex');
-          
-          clientResult.encryptedFields.push(fieldName);
-          return `${iv.toString('hex')}:${encrypted}`;
-        } catch (error) {
-          console.error(`Failed to encrypt ${fieldName}:`, error.message);
-          return null;
-        }
-      };
-
-      // ===========================================
-      // merchant_id - SKIP (keeping as Number)
-      // ===========================================
-      clientResult.skippedFields.push({ 
-        field: 'merchant_id', 
-        reason: 'Field kept as Number type, not encrypted' 
-      });
-
-      // ===========================================
-      // Encrypt merchant_key (String field)
-      // ===========================================
-      if (client.merchant_key) {
-        // Check if already encrypted
-        if (typeof client.merchant_key === 'string' && client.merchant_key.includes(':')) {
-          clientResult.skippedFields.push({ field: 'merchant_key', reason: 'Already encrypted' });
-        } else {
-          const encryptedValue = encryptWithNewKey(client.merchant_key, 'merchant_key');
-          if (encryptedValue) {
-            client.merchant_key = encryptedValue;
-            modified = true;
-          }
-        }
-      } else {
-        clientResult.skippedFields.push({ field: 'merchant_key', reason: 'No value' });
-      }
-
-      // ===========================================
-      // Encrypt passphrase (String field)
-      // ===========================================
-      if (client.passphrase) {
-        // Check if already encrypted
-        if (typeof client.passphrase === 'string' && client.passphrase.includes(':')) {
-          clientResult.skippedFields.push({ field: 'passphrase', reason: 'Already encrypted' });
-        } else {
-          const encryptedValue = encryptWithNewKey(client.passphrase, 'passphrase');
-          if (encryptedValue) {
-            client.passphrase = encryptedValue;
-            modified = true;
-          }
-        }
-      } else {
-        clientResult.skippedFields.push({ field: 'passphrase', reason: 'No value' });
-      }
-
-      // Save if modified
-      if (modified) {
-        // Mark fields as modified
-        client.markModified('merchant_key');
-        client.markModified('passphrase');
-        
-        await client.save();
-        results.encrypted++;
-        clientResult.status = 'encrypted';
-        clientResult.fieldsCount = clientResult.encryptedFields.length;
-      } else {
-        results.skipped++;
-        clientResult.status = 'skipped';
-      }
-
-      results.details.push(clientResult);
-
-    } catch (error) {
-      console.error(`Failed to process client ${client.clientID}:`, error);
-      results.failed++;
-      results.details.push({
-        clientID: client.clientID,
-        companyName: client.companyName,
-        status: 'failed',
-        error: error.message
-      });
-    }
-  }
-
-  res.json({
-    success: true,
-    message: 'Merchant fields encryption completed',
-    summary: {
-      total: results.total,
-      encrypted: results.encrypted,
-      skipped: results.skipped,
-      failed: results.failed,
-      note: 'merchant_id was skipped (remains as Number type)'
-    },
-    details: results.details
-  });
-}));
-
-// Updated verification endpoint
-router.get('/debug/merchant-encryption-status', requireAdmin, wrapRoute(async (req, res) => {
-  const clients = await Client.find({}).lean();
-  
-  const status = clients.map(client => ({
-    clientID: client.clientID,
-    merchant_id: {
-      value: client.merchant_id,
-      type: typeof client.merchant_id,
-      note: 'Number type - not encrypted'
-    },
-    merchant_key: {
-      value: client.merchant_key ? (client.merchant_key.substring(0, 30) + '...') : null,
-      isEncrypted: client.merchant_key && typeof client.merchant_key === 'string' ? client.merchant_key.includes(':') : false,
-      type: typeof client.merchant_key
-    },
-    passphrase: {
-      value: client.passphrase ? (client.passphrase.substring(0, 30) + '...') : null,
-      isEncrypted: client.passphrase && typeof client.passphrase === 'string' ? client.passphrase.includes(':') : false,
-      type: typeof client.passphrase
-    }
-  }));
-
-  res.json({
-    success: true,
-    encryptionKey: {
-      present: !!process.env.ENCRYPTION_KEY,
-      valid: process.env.ENCRYPTION_KEY ? Buffer.from(process.env.ENCRYPTION_KEY, 'hex').length === 32 : false
-    },
-    clients: status
-  });
-}));
-
-// Verification endpoint to check encryption status
-router.get('/debug/encryption-status', requireAdmin, wrapRoute(async (req, res) => {
-  const clients = await Client.find({}).lean();
-  
-  const status = clients.map(client => ({
-    clientID: client.clientID,
-    merchant_id: {
-      value: client.merchant_id,
-      isEncrypted: client.merchant_id && typeof client.merchant_id === 'string' ? client.merchant_id.includes(':') : false,
-      type: typeof client.merchant_id
-    },
-    merchant_key: {
-      value: client.merchant_key ? (client.merchant_key.substring(0, 20) + '...') : null,
-      isEncrypted: client.merchant_key && typeof client.merchant_key === 'string' ? client.merchant_key.includes(':') : false
-    },
-    passphrase: {
-      value: client.passphrase ? (client.passphrase.substring(0, 20) + '...') : null,
-      isEncrypted: client.passphrase && typeof client.passphrase === 'string' ? client.passphrase.includes(':') : false
-    },
-    businessEmail: {
-      isEncrypted: client.businessEmail && typeof client.businessEmail === 'string' ? client.businessEmail.includes(':') : false
-    }
-  }));
-
-  res.json({
-    success: true,
-    encryptionKey: {
-      present: !!process.env.ENCRYPTION_KEY,
-      valid: process.env.ENCRYPTION_KEY ? Buffer.from(process.env.ENCRYPTION_KEY, 'hex').length === 32 : false
-    },
-    clients: status
-  });
-}));
-
-// Migration to switch encryption from ENCRYPTION_KEY back to secret
-// AND update all JWT tokens
-router.post('/migrate/switch-to-secret-encryption', requireAdmin, wrapRoute(async (req, res) => {
-  // Safety check for production
-  if (process.env.NODE_ENV === 'production' && !req.query.confirm) {
-    return res.status(400).json({
-      success: false,
-      error: 'This is a destructive operation. Add ?confirm=true to run in production'
-    });
-  }
-
-  const crypto = require('crypto');
-  const jwt = require('jsonwebtoken');
-  
-  // Setup keys
-  const newKey = Buffer.from(process.env.ENCRYPTION_KEY, 'hex'); // Current encryption key
-  const oldKey = crypto.scryptSync(process.env.secret, 'salt', 32); // Target encryption key
-
-  const clients = await Client.find({});
-  const results = {
-    total: clients.length,
-    dataReEncrypted: 0,
-    tokensUpdated: 0,
-    failed: 0,
-    details: []
-  };
-
-  for (const client of clients) {
-    try {
-      let dataModified = false;
-      const clientResult = {
-        clientID: client.clientID,
-        companyName: client.companyName,
-        dataFields: [],
-        tokenUpdated: false
-      };
-
-      // STEP 1: Re-encrypt all encrypted fields from NEW key to OLD key
-      
-      // Helper to re-encrypt a field
-      const reEncryptField = (currentValue, fieldName) => {
-        if (!currentValue || typeof currentValue !== 'string' || !currentValue.includes(':')) {
-          return null;
-        }
-
-        try {
-          // Decrypt with NEW key (current encryption)
-          const [ivHex, encryptedHex] = currentValue.split(':');
-          const iv = Buffer.from(ivHex, 'hex');
-          const decipher = crypto.createDecipheriv('aes-256-cbc', newKey, iv);
-          let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-          decrypted += decipher.final('utf8');
-
-          // Re-encrypt with OLD key
-          const newIv = crypto.randomBytes(16);
-          const cipher = crypto.createCipheriv('aes-256-cbc', oldKey, newIv);
-          let encrypted = cipher.update(decrypted, 'utf8', 'hex');
-          encrypted += cipher.final('hex');
-          
-          clientResult.dataFields.push(fieldName);
-          return `${newIv.toString('hex')}:${encrypted}`;
-        } catch (error) {
-          console.error(`Failed to re-encrypt ${fieldName} for ${client.clientID}:`, error.message);
-          return null;
-        }
-      };
-
-      // Re-encrypt businessEmail
-      if (client.businessEmail) {
-        const newValue = reEncryptField(client.businessEmail, 'businessEmail');
-        if (newValue) {
-          client.businessEmail = newValue;
-          dataModified = true;
-        }
-      }
-
-      // Re-encrypt businessEmailPassword
-      if (client.businessEmailPassword) {
-        const newValue = reEncryptField(client.businessEmailPassword, 'businessEmailPassword');
-        if (newValue) {
-          client.businessEmailPassword = newValue;
-          dataModified = true;
-        }
-      }
-
-      // Re-encrypt ga4PropertyId if it exists and is encrypted
-      if (client.ga4PropertyId && client.ga4PropertyId.includes(':')) {
-        const newValue = reEncryptField(client.ga4PropertyId, 'ga4PropertyId');
-        if (newValue) {
-          client.ga4PropertyId = newValue;
-          dataModified = true;
-        }
-      }
-
-      // Re-encrypt Meta Ads fields
-      if (client.metaAds) {
-        if (client.metaAds.pixelId && client.metaAds.pixelId.includes(':')) {
-          const newValue = reEncryptField(client.metaAds.pixelId, 'metaAds.pixelId');
-          if (newValue) {
-            client.metaAds.pixelId = newValue;
-            dataModified = true;
-          }
-        }
-        if (client.metaAds.accessToken && client.metaAds.accessToken.includes(':')) {
-          const newValue = reEncryptField(client.metaAds.accessToken, 'metaAds.accessToken');
-          if (newValue) {
-            client.metaAds.accessToken = newValue;
-            dataModified = true;
-          }
-        }
-      }
-
-      // Re-encrypt Google Ads fields
-      if (client.googleAds) {
-        const googleFields = ['conversionId', 'apiKey', 'developerToken', 'clientId', 'clientSecret', 'refreshToken', 'customerId', 'conversionActionId'];
-        googleFields.forEach(field => {
-          if (client.googleAds[field] && client.googleAds[field].includes(':')) {
-            const newValue = reEncryptField(client.googleAds[field], `googleAds.${field}`);
-            if (newValue) {
-              client.googleAds[field] = newValue;
-              dataModified = true;
-            }
-          }
-        });
-      }
-
-      // STEP 2: Generate new JWT token using the secret
-      const newToken = jwt.sign(
-        {
-          clientID: client.clientID,
-          companyName: client.companyName,
-          merchant_id: client.merchant_id,
-        },
-        getJwtSecret(),
-        { expiresIn: '1y' }
-      );
-
-      // Update token if it's different
-      if (client.token !== newToken) {
-        client.token = newToken;
-        clientResult.tokenUpdated = true;
-        
-        // Also update session token if exists
-        if (client.sessionToken) {
-          const newSessionToken = jwt.sign(
-            {
-              clientID: client.clientID,
-              merchant_id: client.merchant_id,
-              isActive: true
-            },
-            getJwtSecret(),
-            { expiresIn: '1d' }
-          );
-          client.sessionToken = newSessionToken;
-          client.sessionExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
-        }
-      }
-
-      // Save the client if anything changed
-      if (dataModified || clientResult.tokenUpdated) {
-        // Mark all modified paths
-        if (dataModified) {
-          client.markModified('businessEmail');
-          client.markModified('businessEmailPassword');
-          client.markModified('ga4PropertyId');
-          client.markModified('metaAds');
-          client.markModified('googleAds');
-        }
-        
-        await client.save();
-        
-        if (dataModified) results.dataReEncrypted++;
-        if (clientResult.tokenUpdated) results.tokensUpdated++;
-        
-        clientResult.status = 'updated';
-      } else {
-        clientResult.status = 'skipped';
-        results.skipped = (results.skipped || 0) + 1;
-      }
-
-      results.details.push(clientResult);
-
-    } catch (error) {
-      console.error(`Failed to process client ${client.clientID}:`, error);
-      results.failed++;
-      results.details.push({
-        clientID: client.clientID,
-        companyName: client.companyName,
-        status: 'failed',
-        error: error.message
-      });
-    }
-  }
-
-  res.json({
-    success: true,
-    message: 'Migration completed - Data re-encrypted with secret and tokens updated',
-    summary: {
-      total: results.total,
-      dataReEncrypted: results.dataReEncrypted,
-      tokensUpdated: results.tokensUpdated,
-      failed: results.failed,
-      skipped: results.skipped || 0
-    },
-    details: results.details
-  });
-}));
-
-// Verify the migration worked
-router.get('/debug/verify-migration', requireAdmin, wrapRoute(async (req, res) => {
-  const crypto = require('crypto');
-  const jwt = require('jsonwebtoken');
-  
-  const clients = await Client.find({});
-  
-  const oldKey = crypto.scryptSync(process.env.secret, 'salt', 32);
-  const newKey = Buffer.from(process.env.ENCRYPTION_KEY, 'hex');
-  
-  const results = [];
-
-  for (const client of clients) {
-    const clientResult = {
-      clientID: client.clientID,
-      tokenValid: false,
-      dataDecryptable: {}
-    };
-
-    // Verify token
-    try {
-      verifyJwtWithAnySecret(jwt, client.token);
-      clientResult.tokenValid = true;
-    } catch (error) {
-      clientResult.tokenValid = false;
-      clientResult.tokenError = error.message;
-    }
-
-    // Verify businessEmail can be decrypted with OLD key
-    if (client.businessEmail && client.businessEmail.includes(':')) {
-      try {
-        const [ivHex, encryptedHex] = client.businessEmail.split(':');
-        const iv = Buffer.from(ivHex, 'hex');
-        const decipher = crypto.createDecipheriv('aes-256-cbc', oldKey, iv);
-        let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-        decrypted += decipher.final('utf8');
-        clientResult.dataDecryptable.businessEmail = true;
-      } catch (error) {
-        clientResult.dataDecryptable.businessEmail = false;
-      }
-
-      // Try with new key (should fail)
-      try {
-        const [ivHex, encryptedHex] = client.businessEmail.split(':');
-        const iv = Buffer.from(ivHex, 'hex');
-        const decipher = crypto.createDecipheriv('aes-256-cbc', newKey, iv);
-        let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-        decrypted += decipher.final('utf8');
-        clientResult.dataDecryptable.businessEmailWithNew = true; // This should be false
-      } catch (error) {
-        clientResult.dataDecryptable.businessEmailWithNew = false; // This should be true
-      }
-    }
-
-    results.push(clientResult);
-  }
-
-  res.json({
-    success: true,
-    message: 'Verification results - After migration, data should ONLY decrypt with OLD key',
-    results
-  });
-}));
-
-
-// Combined migration - encrypts plaintext AND rotates keys
-router.post('/migrate/full-encryption-setup', requireAdmin, wrapRoute(async (req, res) => {
-  // Safety check for production
-  if (process.env.NODE_ENV === 'production' && !req.query.confirm) {
-    return res.status(400).json({
-      success: false,
-      error: 'Add ?confirm=true to run in production'
-    });
-  }
-
-  const clients = await Client.find({});
-  const results = {
-    total: clients.length,
-    encrypted: 0,
-    rotated: 0,
-    failed: 0,
-    details: []
-  };
-
-  for (const client of clients) {
-    try {
-      let modified = false;
-      const clientResult = {
-        clientID: client.clientID,
-        companyName: client.companyName,
-        actions: []
-      };
-
-      // STEP 1: Encrypt any plaintext fields
-      if (client.businessEmail && !client.businessEmail.includes(':')) {
-        client.businessEmail = client.businessEmail; // Triggers encryption with OLD key via schema
-        modified = true;
-        clientResult.actions.push('encrypted:businessEmail');
-      }
-
-      if (client.businessEmailPassword && !client.businessEmailPassword.includes(':')) {
-        client.businessEmailPassword = client.businessEmailPassword; // Triggers encryption with OLD key via schema
-        modified = true;
-        clientResult.actions.push('encrypted:businessEmailPassword');
-      }
-
-      // Save first encryption
-      if (modified) {
-        await client.save();
-        results.encrypted++;
-      }
-
-      // STEP 2: Now rotate keys (if both keys exist)
-      if (process.env.secret && process.env.ENCRYPTION_KEY) {
-        const crypto = require('crypto');
-        let rotated = false;
-
-        // Check and rotate businessEmail
-        if (client.businessEmail && client.businessEmail.includes(':')) {
-          try {
-            // Decrypt with old key
-            const [ivHex, encryptedHex] = client.businessEmail.split(':');
-            const iv = Buffer.from(ivHex, 'hex');
-            const oldKey = crypto.scryptSync(process.env.secret, 'salt', 32);
-            const decipher = crypto.createDecipheriv('aes-256-cbc', oldKey, iv);
-            let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-            decrypted += decipher.final('utf8');
-
-            // Encrypt with new key
-            const newIv = crypto.randomBytes(16);
-            const newKey = Buffer.from(process.env.ENCRYPTION_KEY, 'hex');
-            const cipher = crypto.createCipheriv('aes-256-cbc', newKey, newIv);
-            let encrypted = cipher.update(decrypted, 'utf8', 'hex');
-            encrypted += cipher.final('hex');
-            
-            client.businessEmail = `${newIv.toString('hex')}:${encrypted}`;
-            rotated = true;
-            clientResult.actions.push('rotated:businessEmail');
-          } catch (error) {
-            console.error('Failed to rotate businessEmail:', error);
-          }
-        }
-
-        // Check and rotate businessEmailPassword
-        if (client.businessEmailPassword && client.businessEmailPassword.includes(':')) {
-          try {
-            const [ivHex, encryptedHex] = client.businessEmailPassword.split(':');
-            const iv = Buffer.from(ivHex, 'hex');
-            const oldKey = crypto.scryptSync(process.env.secret, 'salt', 32);
-            const decipher = crypto.createDecipheriv('aes-256-cbc', oldKey, iv);
-            let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-            decrypted += decipher.final('utf8');
-
-            const newIv = crypto.randomBytes(16);
-            const newKey = Buffer.from(process.env.ENCRYPTION_KEY, 'hex');
-            const cipher = crypto.createCipheriv('aes-256-cbc', newKey, newIv);
-            let encrypted = cipher.update(decrypted, 'utf8', 'hex');
-            encrypted += cipher.final('hex');
-            
-            client.businessEmailPassword = `${newIv.toString('hex')}:${encrypted}`;
-            rotated = true;
-            clientResult.actions.push('rotated:businessEmailPassword');
-          } catch (error) {
-            console.error('Failed to rotate businessEmailPassword:', error);
-          }
-        }
-
-        if (rotated) {
-          await client.save();
-          results.rotated++;
-        }
-      }
-
-      clientResult.status = 'success';
-      results.details.push(clientResult);
-
-    } catch (error) {
-      results.failed++;
-      results.details.push({
-        clientID: client.clientID,
-        companyName: client.companyName,
-        status: 'failed',
-        error: error.message
-      });
-    }
-  }
-
-  res.json({
-    success: true,
-    message: 'Full encryption setup completed',
-    summary: {
-      total: results.total,
-      encrypted: results.encrypted,
-      rotated: results.rotated,
-      failed: results.failed
-    },
-    details: results.details
-  });
-}));
-
-// Simple test to see what needs encryption
-router.get('/debug/needs-encryption', requireAdmin, wrapRoute(async (req, res) => {
-  const clients = await Client.find({});
-  
-  const needsEncryption = {
-    total: clients.length,
-    fieldsToEncrypt: {}
-  };
-
-  const fieldPaths = [
-    'businessEmail',
-    'businessEmailPassword',
-    'ga4PropertyId',
-    'analyticsConfig.googleAnalytics.measurementId',
-    'analyticsConfig.googleAnalytics.apiSecret',
-    'analyticsConfig.googleAnalytics.propertyId',
-    'metaAds.pixelId',
-    'metaAds.accessToken',
-    'metaAds.testEventCode',
-    'googleAds.conversionId',
-    'googleAds.apiKey',
-    'googleAds.developerToken',
-    'googleAds.clientId',
-    'googleAds.clientSecret',
-    'googleAds.refreshToken',
-    'googleAds.customerId',
-    'googleAds.conversionActionId',
-    'tiktokAds.pixelId',
-    'tiktokAds.accessToken',
-    'pinterestAds.adAccountId',
-    'pinterestAds.accessToken'
-  ];
-
-  // Initialize counters
-  fieldPaths.forEach(path => {
-    needsEncryption.fieldsToEncrypt[path] = {
-      total: 0,
-      plaintext: 0,
-      encrypted: 0,
-      empty: 0,
-      samples: []
-    };
-  });
-
-  const getNestedValue = (obj, path) => {
-    return path.split('.').reduce((current, key) => {
-      return current && current[key] !== undefined ? current[key] : undefined;
-    }, obj);
-  };
-
-  for (const client of clients) {
-    for (const path of fieldPaths) {
-      const value = getNestedValue(client, path);
-      needsEncryption.fieldsToEncrypt[path].total++;
-      
-      if (!value) {
-        needsEncryption.fieldsToEncrypt[path].empty++;
-      } else if (typeof value === 'string' && value.includes(':')) {
-        needsEncryption.fieldsToEncrypt[path].encrypted++;
-      } else {
-        needsEncryption.fieldsToEncrypt[path].plaintext++;
-        if (needsEncryption.fieldsToEncrypt[path].samples.length < 3) {
-          needsEncryption.fieldsToEncrypt[path].samples.push({
-            client: client.clientID,
-            value: String(value).substring(0, 20) + '...'
-          });
-        }
-      }
-    }
-  }
-
-  res.json({
-    success: true,
-    needsEncryption
-  });
-}));
-
-
-
-/**
- * Verify encryption key status
- */
-router.get('/debug/encryption-status', requireAdmin, wrapRoute(async (req, res) => {
-  const { keys } = require('../helpers/encryption');
-  
-  // Test a sample client
-  const sampleClient = await Client.findOne({
-    $or: [
-      { businessEmail: { $regex: /:/ } },
-      { ga4PropertyId: { $regex: /:/ } }
-    ]
-  });
-
-  let sampleTest = null;
-  if (sampleClient) {
-    const { canDecryptWithOldKey, canDecryptWithNewKey } = require('../helpers/encryption');
-    
-    sampleTest = {
-      clientID: sampleClient.clientID,
-      fields: {}
-    };
-
-    // Test businessEmail
-    if (sampleClient.businessEmail && sampleClient.businessEmail.includes(':')) {
-      sampleTest.fields.businessEmail = {
-        canDecryptWithOld: canDecryptWithOldKey(sampleClient.businessEmail),
-        canDecryptWithNew: canDecryptWithNewKey(sampleClient.businessEmail)
-      };
-    }
-    
-    // Test ga4PropertyId
-    if (sampleClient.ga4PropertyId && sampleClient.ga4PropertyId.includes(':')) {
-      sampleTest.fields.ga4PropertyId = {
-        canDecryptWithOld: canDecryptWithOldKey(sampleClient.ga4PropertyId),
-        canDecryptWithNew: canDecryptWithNewKey(sampleClient.ga4PropertyId)
-      };
-    }
-  }
-
-  res.json({
-    success: true,
-    encryptionKeys: keys,
-    sampleTest,
-    note: keys.migrationMode ? 'Migration mode active - both keys present' : 'Normal mode - only new key present'
-  });
-}));
-
-/**
- * Test decryption with old key specifically
- */
-router.post('/debug/test-old-key', requireAdmin, wrapRoute(async (req, res) => {
-  const { encryptedValue } = req.body;
-  
-  if (!encryptedValue) {
-    return res.status(400).json({ error: 'encryptedValue is required' });
-  }
-
-  const crypto = require('crypto');
-  
-  try {
-    // Derive key from old secret
-    const oldKeyBuffer = crypto.scryptSync(process.env.secret, 'salt', 32);
-    
-    const [ivHex, encryptedHex] = encryptedValue.split(':');
-    const iv = Buffer.from(ivHex, 'hex');
-    const decipher = crypto.createDecipheriv('aes-256-cbc', oldKeyBuffer, iv);
-    
-    let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    
-    res.json({
-      success: true,
-      message: 'Successfully decrypted with old key',
-      decrypted
-    });
-  } catch (error) {
-    res.status(400).json({
-      success: false,
-      error: 'Failed to decrypt with old key',
-      details: error.message
-    });
-  }
-}));
 
 // --------------------
 // ANALYTICS FUNCTIONS
@@ -1424,7 +383,7 @@ router.post('/', requirePlatformAdmin, wrapRoute(async (req, res) => {
     smtpPort,
   } = req.body;
   
-  const hashedPassword = bcrypt.hashSync(password, 10);
+  const hashedPassword = await bcrypt.hash(password, 10);
   const token = generateToken({ clientID, companyName, merchant_id });
 
   const newClient = new Client({
@@ -1592,25 +551,19 @@ router.get('/:clientId', wrapRoute(async (req, res) => {
   try {
     const tokenValue = auth.split(' ')[1];
     const { decoded } = verifyJwtWithAnySecret(jwt, tokenValue);
-    const caller = await Client.findOne({ clientID: decoded.clientID }).select('clientID role');
-    if (!caller) {
+    const session = await resolveSessionFromToken(decoded);
+    if (!session) {
       return res.status(401).json({ error: 'Invalid or expired token' });
     }
     // Real platform-admin session only: storefront / shopper tokens of the admin client
     // share its clientID and must not read other businesses' records.
-    const isAdmin = !!(await resolvePlatformAdmin(decoded));
+    const isAdmin = !!(await resolvePlatformAdmin(decoded, session));
     if (!isAdmin && decoded.clientID !== req.params.clientId) {
       return res.status(403).json({ error: 'You can only access your own organization' });
     }
 
     // PayFast passphrase: owner settings view only (+ storefront tokens while the legacy
     // browser-signing switch is on). Shoppers and other roles never get it.
-    let session = null;
-    try {
-      session = await resolveSessionFromToken(decoded);
-    } catch (_e) {
-      session = null;
-    }
     const passAccess = payfastPassphraseAccess(session);
     const clientObj = stripClientSecrets(client.toObject({ getters: true }), {
       includePayfastPassphrase: passAccess.include,
@@ -1654,23 +607,38 @@ router.get('/:clientId/whatsapp', wrapRoute(async (req, res) => {
   });
 }));
 
+/** Not for PUT /:clientId: sessions, access and billing each have their own route or are set by the server. */
+const CLIENT_LOCKED_FIELDS = [
+  'role',
+  'permissions',
+  'token',
+  'sessionToken',
+  'sessionExpires',
+  'isLoggedIn',
+  'teamLegacyResetToken',
+  'teamLegacyResetExpires',
+  'teamLegacyResetEmail',
+  'legalAcceptance',
+  'trackingStats',
+  'valueReportLastSent',
+  'whatsappChatUrl',
+];
+
 // Edit client details (owner or platform admin)
 router.put('/:clientId', requireSelfOrAdmin('clientId'), wrapRoute(async (req, res) => {
-  const updates = { ...req.body };
-  
-  // Hash password if provided
+  const session = req.teamSession;
+  if (session?.permissions?.readOnly && !req.isPlatformAdmin) return readOnlyBlockedResponse(res);
+
+  const updates = mergeConnections(
+    ownedUpdate(req.body, req.isPlatformAdmin ? CLIENT_LOCKED_FIELDS : [...CLIENT_LOCKED_FIELDS, 'subscription'])
+  );
+
   if (updates.password) {
-    updates.password = bcrypt.hashSync(updates.password, 10);
+    if (!req.isPlatformAdmin && !session?.canManageTeam) {
+      return res.status(403).json({ error: 'Only an owner, admin or manager can change the organization password' });
+    }
+    updates.password = await bcrypt.hash(String(updates.password), 10);
   }
-  
-  // Remove fields that shouldn't be updated directly
-  delete updates._id;
-  delete updates.clientID; // Don't allow changing clientID
-  delete updates.token;
-  delete updates.sessionToken;
-  delete updates.whatsappChatUrl;
-  delete updates.role; // role changes only via admin routes
-  delete updates.permissions; // use dedicated permissions endpoints
 
   // Non-owner views no longer receive the passphrase; never let a form that echoes the
   // client back blank or overwrite it. Only the owner (or platform owner) may change it.
@@ -1985,10 +953,10 @@ router.post('/logout', wrapRoute(async (req, res) => {
 router.post('/:clientId/analytics/test-connection', 
   checkDashboardPermission('analytics'),
   wrapRoute(async (req, res) => {
-    try {
-      const client = await Client.findOne({ clientID: req.params.clientId });
-      if (!client) return res.status(404).json({ error: 'Client not found' });
+    const client = await Client.findOne({ clientID: req.params.clientId });
+    if (!client) return res.status(404).json({ error: 'Client not found' });
 
+    try {
       const { propertyId, measurementId, isEnabled } = client.analyticsConfig?.googleAnalytics || {};
       
       if (!isEnabled) {
@@ -2056,7 +1024,7 @@ router.post('/:clientId/analytics/test-connection',
         success: false,
         errorType,
         error: errorMessage,
-        config: client?.analyticsConfig?.googleAnalytics || {}
+        config: client.analyticsConfig?.googleAnalytics || {}
       });
     }
 }));
@@ -2068,109 +1036,23 @@ router.post('/:clientId/analytics/test-connection',
 // Get client ad integration settings
 router.get('/:clientId/ad-integrations', authenticateToken, requireSelfOrAdmin('clientId'), wrapRoute(async (req, res) => {
   const client = await Client.findOne({ clientID: req.params.clientId })
-    .select('metaAds googleAds tiktokAds pinterestAds trackingSettings trackingStats')
-    .lean({ getters: true });
+    .select('metaAds googleAds tiktokAds pinterestAds trackingSettings trackingStats');
   
   if (!client) return res.status(404).json({ error: 'Client not found' });
 
+  const settings = stripClientSecrets(client.toObject({ getters: true }));
   res.json({
     success: true,
-    metaAds: client.metaAds,
-    googleAds: client.googleAds,
-    tiktokAds: client.tiktokAds,
-    pinterestAds: client.pinterestAds,
-    trackingSettings: client.trackingSettings,
-    trackingStats: client.trackingStats,
+    metaAds: settings.metaAds,
+    googleAds: settings.googleAds,
+    tiktokAds: settings.tiktokAds,
+    pinterestAds: settings.pinterestAds,
+    trackingSettings: settings.trackingSettings,
+    trackingStats: settings.trackingStats,
     hasEnabledPlatforms: client.hasEnabledAdPlatforms,
     enabledPlatforms: client.getEnabledAdPlatforms()
   });
 }));
-
-// Add this to your routes file temporarily
-router.get('/debug/decrypted-values/:clientId', requireAdmin, wrapRoute(async (req, res) => {
-  const crypto = require('crypto');
-  const { decrypt } = require('../helpers/encryption');
-  
-  // Get the client document (not lean)
-  const client = await Client.findOne({ clientID: req.params.clientId });
-  
-  if (!client) {
-    return res.status(404).json({ error: 'Client not found' });
-  }
-
-  // Get raw data (without any transformations)
-  const raw = client.toObject({ getters: false, virtuals: false });
-  
-  // Manually decrypt each field to see actual values
-  const manuallyDecrypted = {};
-  
-  // Helper to decrypt a field
-  const decryptField = (value) => {
-    if (!value || typeof value !== 'string') return value;
-    if (!value.includes(':')) return value; // Not encrypted
-    
-    try {
-      return decrypt(value);
-    } catch (e) {
-      return `[DECRYPTION FAILED: ${e.message}]`;
-    }
-  };
-
-  // Decrypt Meta fields
-  if (raw.metaAds) {
-    manuallyDecrypted.metaAds = {
-      pixelId: decryptField(raw.metaAds.pixelId),
-      accessToken: raw.metaAds.accessToken ? '[DECRYPTED - HIDDEN]' : null,
-      testEventCode: decryptField(raw.metaAds.testEventCode),
-      enabled: raw.metaAds.enabled,
-      status: raw.metaAds.status
-    };
-  }
-
-  // Decrypt Google fields
-  if (raw.googleAds) {
-    manuallyDecrypted.googleAds = {
-      conversionId: decryptField(raw.googleAds.conversionId),
-      apiKey: raw.googleAds.apiKey ? '[DECRYPTED - HIDDEN]' : null,
-      customerId: decryptField(raw.googleAds.customerId)
-    };
-  }
-
-  // Decrypt other fields
-  manuallyDecrypted.businessEmail = decryptField(raw.businessEmail);
-  manuallyDecrypted.businessEmailPassword = raw.businessEmailPassword ? '[DECRYPTED - HIDDEN]' : null;
-  manuallyDecrypted.ga4PropertyId = decryptField(raw.ga4PropertyId);
-
-  res.json({
-    success: true,
-    raw_encrypted: {
-      metaAds: {
-        pixelId: raw.metaAds?.pixelId ? 
-          raw.metaAds.pixelId.substring(0, 20) + '...' : null,
-        accessToken: raw.metaAds?.accessToken ? 'exists (encrypted)' : null,
-        testEventCode: raw.metaAds?.testEventCode ? 
-          raw.metaAds.testEventCode.substring(0, 20) + '...' : null,
-        enabled: raw.metaAds?.enabled
-      },
-      googleAds: {
-        conversionId: raw.googleAds?.conversionId ? 
-          raw.googleAds.conversionId.substring(0, 20) + '...' : null,
-        customerId: raw.googleAds?.customerId ? 
-          raw.googleAds.customerId.substring(0, 20) + '...' : null
-      },
-      businessEmail: raw.businessEmail ? 
-        raw.businessEmail.substring(0, 20) + '...' : null
-    },
-    manually_decrypted: manuallyDecrypted,
-    what_you_should_see: {
-      metaPixelId: "Should be just numbers (e.g., '1234567890') not containing ':'",
-      testEventCode: "Should be 'TEST59103' or similar, not containing ':'",
-      businessEmail: "Should be actual email like 'test@example.com'"
-    },
-    note: "If raw_encrypted shows values with ':' and manually_decrypted shows readable values, decryption is working. If manually_decrypted still shows ':', then decryption is failing."
-  });
-}));
-
 
 // Update Meta Ads configuration
 router.put('/:clientId/ad-integrations/meta', authenticateToken, requireSelfOrAdmin('clientId'), wrapRoute(async (req, res) => {
@@ -2190,7 +1072,7 @@ router.put('/:clientId/ad-integrations/meta', authenticateToken, requireSelfOrAd
     'metaAds.pixelId': pixelId || '',
     'metaAds.accessToken': accessToken || '',
     'metaAds.testEventCode': testEventCode || '',
-    'metaAds.apiVersion': apiVersion || 'v18.0',
+    ...(apiVersion ? { 'metaAds.apiVersion': apiVersion } : {}),
     'metaAds.enabled': enabled === true,
     'metaAds.lastSync': new Date(),
     'metaAds.status': enabled ? 'active' : 'inactive',
@@ -2211,7 +1093,7 @@ router.put('/:clientId/ad-integrations/meta', authenticateToken, requireSelfOrAd
   }
 
   // Validate configuration if enabling
-  if (enabled && pixelId && accessToken) {
+  if (enabled && pixelId && accessToken && accessToken !== SECRET_IS_SET) {
     try {
       const validation = await metaService.validatePixel(pixelId, accessToken);
       if (!validation.valid) {
@@ -2226,7 +1108,7 @@ router.put('/:clientId/ad-integrations/meta', authenticateToken, requireSelfOrAd
 
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
-    { $set: updateData },
+    { $set: mergeConnections(updateData) },
     { returnDocument: 'after' }
   ).select('metaAds');
 
@@ -2235,7 +1117,7 @@ router.put('/:clientId/ad-integrations/meta', authenticateToken, requireSelfOrAd
   res.json({
     success: true,
     message: 'Meta Ads configuration updated',
-    metaAds: client.metaAds
+    metaAds: maskSecrets(client.toObject({ getters: true }).metaAds)
   });
 }));
 
@@ -2284,7 +1166,7 @@ router.put('/:clientId/ad-integrations/google', authenticateToken, requireSelfOr
 
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
-    { $set: updateData },
+    { $set: mergeConnections(updateData) },
     { returnDocument: 'after' }
   ).select('googleAds');
 
@@ -2293,7 +1175,7 @@ router.put('/:clientId/ad-integrations/google', authenticateToken, requireSelfOr
   res.json({
     success: true,
     message: 'Google Ads configuration updated',
-    googleAds: client.googleAds
+    googleAds: maskSecrets(client.toObject({ getters: true }).googleAds)
   });
 }));
 
@@ -2309,7 +1191,7 @@ router.put('/:clientId/ad-integrations/tiktok', authenticateToken, requireSelfOr
 
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
-    { $set: updateData },
+    { $set: mergeConnections(updateData) },
     { returnDocument: 'after' }
   ).select('tiktokAds');
 
@@ -2318,7 +1200,7 @@ router.put('/:clientId/ad-integrations/tiktok', authenticateToken, requireSelfOr
   res.json({
     success: true,
     message: 'TikTok Ads configuration updated',
-    tiktokAds: client.tiktokAds
+    tiktokAds: maskSecrets(client.toObject({ getters: true }).tiktokAds)
   });
 }));
 
@@ -2334,7 +1216,7 @@ router.put('/:clientId/ad-integrations/pinterest', authenticateToken, requireSel
 
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
-    { $set: updateData },
+    { $set: mergeConnections(updateData) },
     { returnDocument: 'after' }
   ).select('pinterestAds');
 
@@ -2343,7 +1225,7 @@ router.put('/:clientId/ad-integrations/pinterest', authenticateToken, requireSel
   res.json({
     success: true,
     message: 'Pinterest Ads configuration updated',
-    pinterestAds: client.pinterestAds
+    pinterestAds: maskSecrets(client.toObject({ getters: true }).pinterestAds)
   });
 }));
 
@@ -2381,7 +1263,7 @@ router.put('/:clientId/tracking-settings', authenticateToken, requireSelfOrAdmin
 
   const client = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
-    { $set: updateData },
+    { $set: mergeConnections(updateData) },
     { returnDocument: 'after' }
   ).select('trackingSettings');
 
@@ -2588,7 +1470,7 @@ router.post('/:clientId/ad-integrations/bulk-update', authenticateToken, require
 
   const updatedClient = await Client.findOneAndUpdate(
     { clientID: req.params.clientId },
-    { $set: updateData },
+    { $set: mergeConnections(updateData) },
     { returnDocument: 'after' }
   );
 
@@ -2682,92 +1564,6 @@ router.post('/:clientId/reset-stats', authenticateToken, wrapRoute(async (req, r
     message: 'Tracking stats reset successfully',
     trackingStats: client.trackingStats
   });
-}));
-
-// --------------------
-// ENCRYPTION TESTING ENDPOINTS (Admin only)
-// --------------------
-
-// Test encryption (admin only)
-router.get('/:clientId/test-encryption', requireAdmin, wrapRoute(async (req, res) => {
-  const client = await Client.findOne({ clientID: req.params.clientId })
-    .lean(); // Use lean() to bypass getters and see raw data
-
-  const clientWithGetters = await Client.findOne({ clientID: req.params.clientId });
-
-  if (!client) return res.status(404).json({ error: 'Client not found' });
-
-  res.json({
-    success: true,
-    raw_data: {
-      businessEmail: client.businessEmail,
-      businessEmailPassword: client.businessEmailPassword,
-      ga4PropertyId: client.ga4PropertyId,
-      metaPixelId: client.metaAds?.pixelId,
-      metaAccessToken: client.metaAds?.accessToken,
-      googleConversionId: client.googleAds?.conversionId,
-      googleApiKey: client.googleAds?.apiKey,
-      googleRefreshToken: client.googleAds?.refreshToken
-    },
-    decrypted_data: {
-      businessEmail: clientWithGetters.businessEmail,
-      businessEmailPassword: clientWithGetters.businessEmailPassword,
-      ga4PropertyId: clientWithGetters.ga4PropertyId,
-      metaPixelId: clientWithGetters.metaAds?.pixelId,
-      metaAccessToken: clientWithGetters.metaAds?.accessToken,
-      googleConversionId: clientWithGetters.googleAds?.conversionId,
-      googleApiKey: clientWithGetters.googleAds?.apiKey,
-      googleRefreshToken: clientWithGetters.googleAds?.refreshToken
-    }
-  });
-}));
-
-// Manual decrypt endpoint (admin only) - for debugging
-router.post('/debug/decrypt', requireAdmin, wrapRoute(async (req, res) => {
-  const { encryptedValue } = req.body;
-  
-  if (!encryptedValue) {
-    return res.status(400).json({ error: 'encryptedValue is required' });
-  }
-
-  try {
-    const decrypted = decrypt(encryptedValue);
-    res.json({
-      success: true,
-      encrypted: encryptedValue,
-      decrypted: decrypted
-    });
-  } catch (error) {
-    res.status(400).json({
-      success: false,
-      error: 'Decryption failed',
-      details: error.message
-    });
-  }
-}));
-
-// Manual encrypt endpoint (admin only) - for debugging
-router.post('/debug/encrypt', requireAdmin, wrapRoute(async (req, res) => {
-  const { value } = req.body;
-  
-  if (!value) {
-    return res.status(400).json({ error: 'value is required' });
-  }
-
-  try {
-    const encrypted = encrypt(value);
-    res.json({
-      success: true,
-      original: value,
-      encrypted: encrypted
-    });
-  } catch (error) {
-    res.status(400).json({
-      success: false,
-      error: 'Encryption failed',
-      details: error.message
-    });
-  }
 }));
 
 module.exports = router;

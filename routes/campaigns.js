@@ -10,6 +10,7 @@ const Campaign = require('../models/Campaign');
 const PreorderPledge = require('../models/PreorderPledge');
 const { body, validationResult } = require('express-validator');
 const { wrapRoute } = require('../helpers/failureEmail');
+const { ownedUpdate } = require('../helpers/safeUpdate');
 const { escapeRegex } = require('../helpers/escapeRegex');
 const { verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { createDashboardAuth } = require('../helpers/dashboardAuth');
@@ -511,7 +512,7 @@ router.put('/:id', validateClient, wrapRoute(async (req, res) => {
       _id: req.params.id, 
       clientId: req.clientId 
     },
-    { ...req.body, updatedAt: new Date() },
+    { ...ownedUpdate(req.body), updatedAt: new Date() },
     { returnDocument: 'after', runValidators: true }
   );
 

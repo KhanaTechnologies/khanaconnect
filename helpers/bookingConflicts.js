@@ -84,8 +84,10 @@ async function assertNoConflicts(opts) {
  */
 async function resolveDayHours({ clientId, date, assignedTo, resource }) {
   const dayName = new Date(date).toLocaleDateString('en-US', { weekday: 'long' });
-  if (resource?.operatingHours?.[dayName]) {
-    const oh = resource.operatingHours[dayName];
+  // A Map on a real record, a plain object on a lean one.
+  const hours = resource?.operatingHours;
+  const oh = typeof hours?.get === 'function' ? hours.get(dayName) : hours?.[dayName];
+  if (oh) {
     if (oh.closed) return { closed: true };
     return {
       closed: false,

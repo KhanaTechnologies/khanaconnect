@@ -38,11 +38,7 @@ function formatGraphError(err) {
   return err?.message || 'Meta API request failed';
 }
 
-function httpError(message, status = 400) {
-  const err = new Error(String(message || 'Request failed'));
-  err.status = status;
-  return err;
-}
+const { httpError } = require('../../helpers/httpError');
 
 /** Client-visible Meta/Graph failures (avoid opaque wrapRoute 500). */
 function throwMeta(err, context = 'Meta API request failed') {

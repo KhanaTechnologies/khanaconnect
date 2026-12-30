@@ -6,11 +6,7 @@ const { normalizePlanId } = require('./monthlyCreditAllowance');
 const TONES = new Set(['info', 'warning', 'price']);
 const AUDIENCES = new Set(['all', 'plans', 'clients']);
 
-function httpError(message, status = 400) {
-  const err = new Error(message);
-  err.status = status;
-  return err;
-}
+const { httpError } = require('./httpError');
 
 function cleanList(value) {
   if (!Array.isArray(value)) return [];

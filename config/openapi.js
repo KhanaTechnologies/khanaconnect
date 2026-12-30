@@ -570,77 +570,6 @@ function buildClientPaths(a, B, P, paramClientId) {
         responses: { 200: J.ok, 403: J.forbidden, 404: J.notFound },
       },
     },
-    [`${a}/client/migrate/rotate-encryption-key`]: {
-      post: {
-        tags: ['Client'],
-        summary: '[Admin] Rotate ENCRYPTION_KEY',
-        security: B,
-        responses: { 200: J.ok, 401: J.unauthorized, 403: J.forbidden },
-      },
-    },
-    [`${a}/client/migrate/encrypt-merchant-fields`]: {
-      post: { tags: ['Client'], summary: '[Admin] Encrypt merchant fields', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/migrate/switch-to-secret-encryption`]: {
-      post: { tags: ['Client'], summary: '[Admin] Encryption migration', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/migrate/full-encryption-setup`]: {
-      post: { tags: ['Client'], summary: '[Admin] Full encryption setup', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/debug/raw-encrypted-data`]: {
-      get: { tags: ['Client'], summary: '[Admin] Raw ciphertext dump', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/debug/merchant-encryption-status`]: {
-      get: { tags: ['Client'], summary: '[Admin] Merchant field status', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/debug/encryption-status`]: {
-      get: { tags: ['Client'], summary: '[Admin] Encryption status', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/debug/verify-migration`]: {
-      get: { tags: ['Client'], summary: '[Admin] Verify migration', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/debug/needs-encryption`]: {
-      get: { tags: ['Client'], summary: '[Admin] Rows needing encryption', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/debug/test-old-key`]: {
-      post: { tags: ['Client'], summary: '[Admin] Test legacy key', security: B, responses: { 200: J.ok } },
-    },
-    [`${a}/client/debug/decrypted-values/{clientId}`]: {
-      get: {
-        tags: ['Client'],
-        summary: '[Admin] Inspect decrypted fields for one client',
-        security: B,
-        parameters: [paramClientId],
-        responses: { 200: J.ok, 404: J.notFound },
-      },
-    },
-    [`${a}/client/debug/decrypt`]: {
-      post: {
-        tags: ['Client'],
-        summary: '[Admin] Decrypt arbitrary ciphertext',
-        security: B,
-        ...jsonBody('ClientDebugDecryptBody', ''),
-        responses: { 200: J.ok, 400: J.badRequest },
-      },
-    },
-    [`${a}/client/debug/encrypt`]: {
-      post: {
-        tags: ['Client'],
-        summary: '[Admin] Encrypt arbitrary plaintext',
-        security: B,
-        ...jsonBody('ClientDebugEncryptBody', ''),
-        responses: { 200: J.ok, 400: J.badRequest },
-      },
-    },
-    [`${a}/client/{clientId}/test-encryption`]: {
-      get: {
-        tags: ['Client'],
-        summary: '[Admin] Compare raw vs decrypted field values',
-        security: B,
-        parameters: [paramClientId],
-        responses: { 200: J.ok, 404: J.notFound },
-      },
-    },
   };
 }
 
@@ -2272,7 +2201,6 @@ function buildPaths(a) {
     [`${a}/bookings/waitlist/{id}/convert-to-booking`]: {
       post: op('post', 'Bookings', 'Convert waitlist to booking', B, { parameters: [paramId] }),
     },
-    [`${a}/bookings/debug/all-bookings`]: { get: op('get', 'Bookings', 'Debug: all bookings', B) },
 
     [`${a}/analytics/overview`]: { get: op('get', 'Analytics', 'Client analytics overview', B) },
 
@@ -2675,14 +2603,6 @@ function buildPaths(a) {
     [`${a}/customer/analytics/products/popular`]: { get: op('get', 'Customer', 'Popular products', B) },
     [`${a}/customer/analytics/purchase-patterns`]: { get: op('get', 'Customer', 'Purchase patterns', B) },
     [`${a}/customer/analytics/cart-abandonment`]: { get: op('get', 'Customer', 'Cart abandonment', B) },
-    [`${a}/customer/migrate/encrypt-existing-data`]: { post: op('post', 'Customer', 'Admin: encrypt existing PII', B) },
-    [`${a}/customer/debug/encryption-test/{customerId}`]: {
-      get: op('get', 'Customer', 'Admin: encryption test', B, {
-        parameters: [{ name: 'customerId', in: 'path', required: true, schema: { type: 'string' } }],
-      }),
-    },
-    [`${a}/customer/debug/decrypt`]: { post: op('post', 'Customer', 'Admin: decrypt debug', B) },
-    [`${a}/customer/debug/encrypt`]: { post: op('post', 'Customer', 'Admin: encrypt debug', B) },
 
     [`${a}/email`]: {
       get: {
@@ -5342,20 +5262,6 @@ function spec() {
                 enum: ['PAGE_VIEW', 'PRODUCT_VIEW', 'ADD_TO_CART', 'INITIATE_CHECKOUT', 'PURCHASE', 'LEAD'],
               },
             },
-          },
-        },
-        ClientDebugDecryptBody: {
-          type: 'object',
-          required: ['encryptedValue'],
-          properties: {
-            encryptedValue: { type: 'string' },
-          },
-        },
-        ClientDebugEncryptBody: {
-          type: 'object',
-          required: ['value'],
-          properties: {
-            value: { type: 'string' },
           },
         },
         OrderCreateBody: {

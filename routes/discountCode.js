@@ -188,8 +188,11 @@ router.post('/verify-discount-code', authenticateStoreToken, async (req, res) =>
     const eligibleProducts = [];
     let totalDiscount = 0;
 
+    const products = await Product.find({ _id: { $in: cartProductIds }, clientID: req.clientId });
+    const productById = new Map(products.map((p) => [String(p._id), p]));
+
     for (const productId of cartProductIds) {
-      const product = await Product.findById(productId);
+      const product = productById.get(String(productId));
       if (product && discount.appliesTo.some(id => id.toString() === product._id.toString())) {
         eligibleProducts.push(product);
         totalDiscount += (product.price * discount.discount) / 100;

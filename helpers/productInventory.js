@@ -2,11 +2,7 @@ const Product = require('../models/product');
 const InventoryMovement = require('../models/InventoryMovement');
 const Client = require('../models/client');
 
-function httpError(message, status = 400) {
-  const err = new Error(message);
-  err.status = status;
-  return err;
-}
+const { httpError } = require('./httpError');
 
 function matchVariantValue(product, variantLabel) {
   const label = String(variantLabel || '').trim().toLowerCase();

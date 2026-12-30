@@ -1,12 +1,6 @@
 const { LEGAL_ENTITY, PATHS, POLICY_VERSIONS, getDocument } = require('./legalPolicies');
 
-function escapeHtml(value) {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const { escapeHtml } = require('./escapeHtml');
 
 function renderSection(section) {
   const parts = [];

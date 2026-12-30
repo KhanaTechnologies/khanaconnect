@@ -51,6 +51,8 @@ const orderSchema = mongoose.Schema({
 
 orderSchema.index({ clientID: 1, orderNumber: 1 });
 orderSchema.index({ clientID: 1, deletedAt: 1 });
+orderSchema.index({ clientID: 1, paid: 1, dateOrdered: -1 }); // sales reports
+orderSchema.index({ customer: 1, dateOrdered: -1 }); // one shopper's orders
 
 // Virtual for calculating the final price after applying the discount
 orderSchema.virtual('finalPriceCalculated').get(function() {

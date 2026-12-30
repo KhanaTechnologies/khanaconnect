@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Customer = require('../models/customer');
 const { Order } = require('../models/order');
 const Product = require('../models/product');
@@ -135,19 +136,6 @@ async function getInventoryOpportunities(clientID, settings) {
     'productName countInStock price updatedAt createdAt'
   );
 
-  const recentOrderItems = await Order.find({
-    clientID,
-    paid: true,
-    dateOrdered: { $gte: cutoff },
-  }).select('orderItems');
-
-  const soldProductIds = new Set();
-  for (const o of recentOrderItems) {
-    for (const itemId of o.orderItems || []) {
-      soldProductIds.add(String(itemId));
-    }
-  }
-
   const opportunities = [];
 
   for (const p of products) {
@@ -231,39 +219,43 @@ async function getBookingOpportunities(clientID, settings) {
   return opportunities;
 }
 
-async function resolveSegmentCustomers(clientID, segment) {
-  const preset = segment.preset || 'custom';
-  const customers = await Customer.find({ clientID }).select(
-    'emailAddress customerFirstName customerLastName cart totalOrders totalSpent lastActivity orderHistory preferences revenueLifecycle'
-  );
-
-  switch (preset) {
-    case 'cart_abandoned':
-      return customers.filter(isAbandonedCart);
+/** Who belongs to a segment, as a database filter. null = nobody (a custom segment has no rule yet). */
+async function segmentFilter(clientID, preset) {
+  switch (preset || 'custom') {
+    case 'cart_abandoned': // the same rule as isAbandonedCart
+      return {
+        clientID,
+        'cart.0': { $exists: true },
+        $or: [{ lastActivity: { $lt: new Date(Date.now() - MS_DAY) } }, { totalOrders: { $in: [0, null] } }],
+      };
     case 'wishlist_savers': {
-      const lists = await WishList.find({ clientID }).select('customerID');
-      const ids = new Set(lists.map((l) => String(l.customerID)));
-      return customers.filter((c) => ids.has(String(c._id)));
+      const ids = await WishList.distinct('customerID', { clientID });
+      return { clientID, _id: { $in: ids.filter((id) => mongoose.isValidObjectId(id)) } };
     }
     case 'high_value':
-      return customers.filter((c) => Number(c.totalSpent || 0) >= 500);
-    case 'inactive_60': {
-      const cutoff = Date.now() - 60 * MS_DAY;
-      return customers.filter(
-        (c) => c.lastActivity && new Date(c.lastActivity).getTime() < cutoff
-      );
-    }
+      return { clientID, totalSpent: { $gte: 500 } };
+    case 'inactive_60':
+      return { clientID, lastActivity: { $lt: new Date(Date.now() - 60 * MS_DAY) } };
     case 'product_buyers':
-      return customers.filter((c) => Number(c.totalOrders || 0) > 0);
+      return { clientID, totalOrders: { $gt: 0 } };
     case 'service_bookers':
-      return customers.filter((c) =>
-        (c.orderHistory || []).some((o) =>
-          (o.products || []).some((p) => String(p.productId || '').length > 0)
-        )
-      );
+      return { clientID, 'orderHistory.products.productId': { $exists: true } };
     default:
-      return [];
+      return null;
   }
+}
+
+async function resolveSegmentCustomers(clientID, segment) {
+  const filter = await segmentFilter(clientID, segment.preset);
+  if (!filter) return [];
+  return Customer.find(filter).select(
+    'emailAddress customerFirstName customerLastName cart totalOrders totalSpent lastActivity orderHistory preferences revenueLifecycle'
+  );
+}
+
+async function countSegmentCustomers(clientID, segment) {
+  const filter = await segmentFilter(clientID, segment.preset);
+  return filter ? Customer.countDocuments(filter) : 0;
 }
 
 async function getSocialProofFeed(clientID, settings) {
@@ -476,6 +468,7 @@ module.exports = {
   getInventoryOpportunities,
   getBookingOpportunities,
   resolveSegmentCustomers,
+  countSegmentCustomers,
   getSocialProofFeed,
   buildOverview,
   cartValue,

@@ -14,11 +14,7 @@ const {
 const { planIdForClient } = require('../../helpers/clientPlan');
 const { isClientSubscriptionActive } = require('../../helpers/clientSubscription');
 
-function httpError(message, status = 400) {
-  const err = new Error(message);
-  err.status = status;
-  return err;
-}
+const { httpError } = require('../../helpers/httpError');
 
 function syncTotalBalance(account) {
   const included = Math.max(0, Number(account.included_credit_balance || 0));
