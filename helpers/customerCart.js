@@ -98,8 +98,16 @@ async function replaceCustomerCart(customer, items, clientID) {
   customer.lastActivity = new Date();
 }
 
+/** The products of these cart lines by id, in one read. A product that is gone is not in it. */
+async function productsOfCart(items, fields) {
+  const ids = [...new Set(items.map((item) => String(item.productId)))];
+  const products = ids.length ? await Product.find({ _id: { $in: ids } }).select(fields) : [];
+  return new Map(products.map((product) => [String(product._id), product]));
+}
+
 module.exports = {
   findCustomerByEmail,
+  productsOfCart,
   upsertCartLine,
   replaceCustomerCart,
   normalizeVariant,

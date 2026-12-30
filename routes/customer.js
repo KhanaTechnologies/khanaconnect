@@ -16,7 +16,7 @@ const { clientEmailBrandingPayload } = require('../helpers/clientEmailBranding')
 const { getJwtSecret, verifyJwtWithAnySecret } = require('../helpers/jwtSecret');
 const { resolveSessionFromToken } = require('../helpers/teamAuth');
 const router = express.Router();
-const { findCustomerByEmail, replaceCustomerCart } = require('../helpers/customerCart');
+const { findCustomerByEmail, replaceCustomerCart, productsOfCart } = require('../helpers/customerCart');
 const { ownedUpdate } = require('../helpers/safeUpdate');
 const {
   isClientSubscriptionActive,
@@ -376,20 +376,11 @@ router.post('/:id/cart', validatePaidStorefrontToken, requireStaffOrSelfCustomer
     await customer.save();
 
     // Populate cart with product details for response
-    const populatedCart = await Promise.all(
-      customer.cart.map(async (item) => {
-        try {
-          const productDetails = await Product.findById(item.productId).select('productName images category countInStock');
-          return {
-            ...item.toObject(),
-            product: productDetails
-          };
-        } catch (error) {
-          console.error('Error populating product details:', error);
-          return item.toObject();
-        }
-      })
-    );
+    const products = await productsOfCart(customer.cart, 'productName images category countInStock');
+    const populatedCart = customer.cart.map((item) => ({
+      ...item.toObject(),
+      product: products.get(String(item.productId)) || null
+    }));
 
     res.json({ 
       success: true, 
@@ -538,27 +529,16 @@ router.get('/:id/cart', validatePaidStorefrontToken, requireStaffOrSelfCustomer,
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
     // Populate cart with product details
-    const populatedCart = await Promise.all(
-      customer.cart.map(async (item) => {
-        try {
-          const product = await Product.findById(item.productId).select('productName images category countInStock salePercentage');
-          return {
-            ...item.toObject(),
-            product: product,
-            currentPrice: item.price,
-            isOnSale: product && product.salePercentage > 0
-          };
-        } catch (error) {
-          console.error('Error populating product:', error);
-          return {
-            ...item.toObject(),
-            product: null,
-            currentPrice: item.price,
-            isOnSale: false
-          };
-        }
-      })
-    );
+    const products = await productsOfCart(customer.cart, 'productName images category countInStock salePercentage');
+    const populatedCart = customer.cart.map((item) => {
+      const product = products.get(String(item.productId)) || null;
+      return {
+        ...item.toObject(),
+        product,
+        currentPrice: item.price,
+        isOnSale: product && product.salePercentage > 0
+      };
+    });
 
     res.json({ 
       cart: populatedCart,

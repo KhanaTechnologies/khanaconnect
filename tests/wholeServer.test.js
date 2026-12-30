@@ -115,6 +115,8 @@ test('no answer holds a stored password or token', async () => {
     ['storefront', await api.call('GET', '/client/SHOP_A', { token: tokens.storefront() })],
     ['ad settings', await api.call('GET', '/client/SHOP_A/ad-integrations', { token: tokens.owner() })],
     ['ad settings saved', await api.call('PUT', '/client/SHOP_A/ad-integrations/google', { token: tokens.owner(), body: { refreshToken: '[set]' } })],
+    ['TikTok saved', await api.call('PUT', '/client/SHOP_A/ad-integrations/tiktok', { token: tokens.owner(), body: { pixelId: '1', accessToken: 'SECRET typed' } })],
+    ['Pinterest saved', await api.call('PUT', '/client/SHOP_A/ad-integrations/pinterest', { token: tokens.owner(), body: { adAccountId: '1', accessToken: 'SECRET typed' } })],
     ['Khana, all shops', await api.call('GET', '/admin/clients', { token: tokens.khana() })],
     ['Khana, one shop', await api.call('GET', `/admin/clients/${id(1)}`, { token: tokens.khana() })],
   ];
@@ -123,6 +125,8 @@ test('no answer holds a stored password or token', async () => {
     assert(!/SECRET|session token|storefront token|\$2[aby]\$/.test(answer.text), name);
   }
   assert(!('passphrase' in answers[0][1].json.client), 'a worker does not get the payment passphrase');
+  const { tiktokAds, pinterestAds } = Object.assign({}, answers[5][1].json, answers[6][1].json);
+  assert.deepStrictEqual([tiktokAds.pixelId, tiktokAds.accessToken, pinterestAds.adAccountId, pinterestAds.accessToken], ['1', '[set]', '1', '[set]']);
 });
 test('saving a form that shows three fields of a connection keeps the rest', async () => {
   const khana = { token: tokens.khana() };
@@ -139,6 +143,21 @@ test('saving a form that shows three fields of a connection keeps the rest', asy
   shop = await M.Client.findOne({ clientID: 'SHOP_A' });
   assert.strictEqual(shop.metaAds.accessToken, 'typed again');
   assert(!raw(M.Client, id(1)).metaAds.accessToken.includes('typed'), 'stored encrypted');
+});
+
+// ------------------------------------------------------------ a shopper's cart
+test('a cart is read in the same number of reads however full it is, also with a product that is gone', async () => {
+  const own = raw(M.Customer, id(1006));
+  const line = (n) => ({ _id: id(800 + n), productId: id(100 + n), productName: `Product ${n}`, quantity: n, price: n * 100 });
+  const read = async (cart) => {
+    own.cart = cart;
+    return api.call('GET', `/customer/${id(1006)}/cart`, { token: tokens.shopper(6) });
+  };
+  const one = await read([line(1)]);
+  const four = await read([1, 2, 3, 99].map(line));
+  assert.deepStrictEqual(four.json.cart.map((c) => [c.product && c.product.productName, c.quantity, c.isOnSale]), [['Product 1', 1, false], ['Product 2', 2, false], ['Product 3', 3, false], [null, 99, null]]);
+  assert.strictEqual(four.reads.calls, one.reads.calls);
+  assert.deepStrictEqual((await read([])).json.cart, []);
 });
 
 // ------------------------------------------------------------ reports

@@ -1200,7 +1200,7 @@ router.put('/:clientId/ad-integrations/tiktok', authenticateToken, requireSelfOr
   res.json({
     success: true,
     message: 'TikTok Ads configuration updated',
-    tiktokAds: client.tiktokAds
+    tiktokAds: maskSecrets(client.toObject({ getters: true }).tiktokAds)
   });
 }));
 
@@ -1225,7 +1225,7 @@ router.put('/:clientId/ad-integrations/pinterest', authenticateToken, requireSel
   res.json({
     success: true,
     message: 'Pinterest Ads configuration updated',
-    pinterestAds: client.pinterestAds
+    pinterestAds: maskSecrets(client.toObject({ getters: true }).pinterestAds)
   });
 }));
 
